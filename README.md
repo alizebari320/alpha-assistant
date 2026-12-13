@@ -7,10 +7,15 @@ ALPHA runs on GNOME with PipeWire. It uses [OpenLive’s voice orb](https://gith
 | Control | What it does |
 | --- | --- |
 | Alt+A | Start a conversation or close ALPHA and stop its workers |
-| Alt+Z or microphone button | Mute or resume listening during the current session. Does nothing when closed |
+| Alt+Z or microphone button | Finish your current prompt and mute the microphone. Press again to listen for a new prompt |
+| Alt+X or speaker button | Silence ALPHA’s voice. Press again to hear it. Tasks and on-screen replies continue |
 | Square button | Stop the current reply or task. Changes already applied stay in effect |
 | History button | Pause listening, search earlier turns, resume a conversation, or delete it |
 | Drag the title | Move the orb and controls |
+
+For example, say “What time is it?” and press **Alt+Z** before talking to someone else. ALPHA answers the question and keeps the microphone closed until you press **Alt+Z** again. Muting during silence sends nothing.
+
+Press **Alt+X** during a reply to silence it. Unmute before the end to hear the remaining words. New replies are text-only while voice is muted. This leaves other apps’ sound alone. Both toggles are independent, apply to the current session, and do nothing when ALPHA is closed.
 
 ## Install on Fedora Workstation
 
@@ -30,7 +35,7 @@ cd alpha-assistant
 ./install.sh
 ```
 
-The installer sets up the Node client, a separate Python environment, local speech models, and two GNOME shortcuts. The first download needs an internet connection. Allow roughly 2 GB for the environment and cached models. It preserves unrelated shortcuts and stops if another custom shortcut already owns either key.
+The installer sets up the Node client, a separate Python environment, local speech models, and three GNOME shortcuts. The first download needs an internet connection. Allow roughly 2 GB for the environment and cached models. It preserves unrelated shortcuts and stops if another custom shortcut already owns one of the keys. After updating an earlier checkout, run `python3 shortcuts.py` and restart ALPHA to pick up new shortcuts.
 
 ALPHA follows your OpenCode default unless you pin a model. To pin one during the first install, use `./install.sh 'provider/model'` with an ID from `opencode models`. To pin or change it later, edit `~/.config/alpha-assistant/opencode.json` using this format and replace the example ID.
 
@@ -53,7 +58,7 @@ Keep credentials in OpenCode. Each user supplies their own connection. Provider 
 - “Type I’ll be there in five minutes.” “Go back.” “Click Save.”
 - “Run git status in my project.” “Search my previous conversations for travel plans.”
 
-The assistant listens again when playback finishes. A brief pause ends a turn. It processes up to about 29 seconds of continuous speech in a single turn. The Stop button cancels an active task or reply. Use the mouse to review actions without moving focus from the target app.
+The assistant listens again after a reply if the microphone is on. A brief pause ends a turn. It processes up to about 29 seconds of continuous speech in a single turn. The Stop button cancels an active task or reply. Use the mouse to review actions without moving focus from the target app.
 
 ## What ALPHA can access
 

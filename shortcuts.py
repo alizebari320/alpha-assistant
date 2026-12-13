@@ -1,4 +1,4 @@
-"""Install or remove the two application-owned GNOME custom shortcuts."""
+"""Install or remove ALPHA's GNOME custom shortcuts."""
 
 import shlex
 import sys
@@ -10,7 +10,8 @@ BASE = 'org.gnome.settings-daemon.plugins.media-keys'
 KEY = 'custom-keybindings'
 PREFIX = '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/alpha-assistant-'
 COMMANDS = {'toggle': ('ALPHA ASSISTANT · On / off', '<Alt>a'),
-            'mute': ('ALPHA ASSISTANT · Mute / unmute', '<Alt>z')}
+            'mute': ('ALPHA ASSISTANT · Mute / unmute microphone', '<Alt>z'),
+            'mute-voice': ('ALPHA ASSISTANT · Mute / unmute voice', '<Alt>x')}
 
 
 def shortcut(path):
@@ -22,9 +23,10 @@ def install(remove=False):
     current = settings.get_strv(KEY)
     rest = [p for p in current if p not in {f'{PREFIX}{cmd}/' for cmd in COMMANDS}]
     if not remove:
+        bindings = {binding.lower() for _, binding in COMMANDS.values()}
         for path in rest:
             existing = shortcut(path).get_string('binding').lower().replace('<mod1>', '<alt>')
-            if existing in {'<alt>a', '<alt>z'}:
+            if existing in bindings:
                 raise SystemExit(f'Already bound to another shortcut: {existing}. Choose a different key in GNOME Settings.')
     script = Path(__file__).resolve().with_name('alpha.py')
     for cmd, (title, binding) in COMMANDS.items():

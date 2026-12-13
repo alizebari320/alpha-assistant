@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -23,9 +24,19 @@ def test_session():
             (run_dir / display).symlink_to(Path(os.environ['XDG_RUNTIME_DIR']) / display)
         env = dict(os.environ, PATH=tmp + ':' + os.environ['PATH'], XDG_DATA_HOME=tmp,
                    XDG_RUNTIME_DIR=str(run_dir), ALPHA_TEST=tmp)
-        for name, contents in [('pw-play', 'cat > "$ALPHA_TEST/spoken"'),
-                               ('pw-record', '''if mkdir "$ALPHA_TEST/once" 2>/dev/null; then
+        for name, contents in [('pw-play', '''echo play >> "$ALPHA_TEST/players"
+cat >> "$ALPHA_TEST/spoken"'''),
+                               ('pw-record', '''echo record >> "$ALPHA_TEST/recorders"
+if mkdir "$ALPHA_TEST/once" 2>/dev/null; then
     cat "$ALPHA_TEST/sample"
+    touch "$ALPHA_TEST/ready-to-mute"
+    # The first prompt has no trailing silence. A second question must not get in.
+    sleep 1
+    cat "$ALPHA_TEST/sample"
+    head -c 64000 /dev/zero
+elif mkdir "$ALPHA_TEST/twice" 2>/dev/null; then
+    cat "$ALPHA_TEST/sample"
+    head -c 64000 /dev/zero
 fi
 exec sleep 60''')]:
             path = root / name
@@ -38,27 +49,53 @@ import sys, subprocess
 _, voice = models()
 rate, raw = synthesize(voice, 'What time is it?')
 pcm = subprocess.check_output(['ffmpeg','-v','error','-f','s16le','-ar',str(rate),'-i','pipe:0','-ar','16000','-f','s16le','pipe:1'],input=raw)
-open(sys.argv[1],'wb').write(pcm + bytes(64000))
+open(sys.argv[1],'wb').write(pcm)
 ''', root / 'sample'], cwd=base, check=True)
         launch = ['/usr/bin/python3', str(base / 'alpha.py')]
 
         def command(cmd):
             return subprocess.check_output([*launch, cmd], env=env, timeout=8, text=True).strip()
 
-        assert command('mute') == 'Off'
+        assert command('mute') == command('mute-voice') == 'Off'
         proc = subprocess.Popen([*launch, 'toggle'], env=env)
-        try:
-            # Wait for the test output, with a bounded timeout for model loading.
-            end = time.monotonic() + 35
+
+        def wait_for(condition, message, seconds=12):
+            end = time.monotonic() + seconds
             while time.monotonic() < end and proc.poll() is None:
-                if (root / 'spoken').exists() and (root / 'spoken').stat().st_size and command('status') == 'Listening':
-                    break
-                time.sleep(0.15)
-            else:
-                raise RuntimeError('Synthetic conversation failed')
-            print('Transcribed question, generated local voice, returned to listening.')
+                if condition():
+                    return
+                time.sleep(0.03)
+            raise RuntimeError(message)
+
+        spoken = root / 'spoken'
+        recorders = root / 'recorders'
+        try:
+            wait_for((root / 'ready-to-mute').exists, 'No synthetic microphone', 30)
             assert command('mute') == 'Muted'
-            assert command('mute') == 'Listening'
+            wait_for(lambda: spoken.exists() and spoken.stat().st_size > 4000, 'Lost the pre-mute prompt')
+            assert command('mute-voice') == 'Muted · Voice muted'
+            start = spoken.stat().st_size + 1800
+            wait_for(lambda: spoken.stat().st_size >= start + 6000, 'Playback stopped during voice mute')
+            assert not any(spoken.read_bytes()[start:start+6000]), 'Voice audio leaked while muted'
+            assert command('mute-voice') == 'Muted'
+            resume = spoken.stat().st_size
+            wait_for(lambda: any(spoken.read_bytes()[resume:]), 'Did not unmute mid-answer')
+            assert recorders.read_text().splitlines() == ['record']
+            with sqlite3.connect(fake / 'history.sqlite3') as db:
+                assert db.execute('SELECT question FROM turns').fetchall() == [('What time is it?',)]
+                print('Alt+Z sent only the pre-mute question. Alt+X silenced and resumed the same reply.')
+                assert command('mute-voice') == 'Muted · Voice muted'
+                command('mute')
+                wait_for(lambda: db.execute('SELECT count(*) FROM turns').fetchone()[0] == 2,
+                         'Muted voice prevented the next response')
+                wait_for(lambda: command('status') == 'Listening · Voice muted', 'Mic did not restart')
+                assert (root / 'players').read_text().splitlines() == ['play']
+                assert command('mute-voice') == 'Listening'
+                assert command('mute') == 'Muted'
+                command('mute')
+                wait_for(lambda: command('status') == 'Listening', 'Quick unmute lost the mic')
+                assert db.execute('SELECT count(*) FROM turns').fetchone()[0] == 2
+                print('Text-only replies, independent microphone and silent cutoff passed.')
             assert command('toggle') == 'Off'
             assert proc.wait(timeout=6) == 0
             assert command('status') == 'Off'

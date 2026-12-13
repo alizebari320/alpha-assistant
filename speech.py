@@ -1,12 +1,14 @@
 """Local audio worker. Its only inputs are commands on stdin and a live PipeWire stream."""
 
 import collections
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import os
 import selectors
 import subprocess
 import sys
+import threading
 import time
 import wave
 
@@ -70,6 +72,13 @@ class Utterance:
         if self.quiet >= 28 or len(self.frames) >= 960:
             return b''.join(self.frames)
 
+    def finish(self, tail):
+        # The mic can be muted before VAD sees a closing pause. Never transcribe
+        # an idle pre-roll. Keep the last partial frame on an active utterance.
+        if not self.frames:
+            return b''
+        return b''.join(self.frames) + tail[:len(tail) // 2 * 2] + bytes(RATE // 2)
+
 
 def emit(event, token=0, **fields):
     print(json.dumps(dict(event=event, token=token, **fields)), flush=True)
@@ -81,6 +90,9 @@ def run():
     io_events.register(sys.stdin, selectors.EVENT_READ)
     mic = None
     player = None
+    synthesis = None
+    renderer = ThreadPoolExecutor(max_workers=1)
+    voice_muted = threading.Event()
     token = 0
     commands = b''
     pending = ''
@@ -96,7 +108,10 @@ def run():
             mic = None
 
     def stop_player():
-        nonlocal player
+        nonlocal player, synthesis
+        if synthesis:
+            synthesis.cancel()
+            synthesis = None
         if player:
             if player.poll() is None:
                 player.terminate()
@@ -114,7 +129,9 @@ def run():
                 stop_mic()
                 emit('text', token, text=pending)
                 pending = ''
-            for key, _ in io_events.select(0.05):
+            # A mute command takes precedence over any new microphone frames.
+            events = io_events.select(0.02 if synthesis else 0.05)
+            for key, _ in sorted(events, key=lambda item: item[0].fileobj is not sys.stdin):
                 if key.fileobj is sys.stdin:
                     part = os.read(key.fd, 8192)
                     if not part:
@@ -123,6 +140,24 @@ def run():
                     while b'\n' in commands:
                         line, commands = commands.split(b'\n', 1)
                         req = json.loads(line)
+                        if req['cmd'] == 'voice':
+                            if req['muted']:
+                                voice_muted.set()
+                            else:
+                                voice_muted.clear()
+                            continue
+                        if req['cmd'] == 'finish':
+                            # Keep the same turn token. A completed transcript may
+                            # already be travelling to the window when Alt+Z lands.
+                            if mic and token == req['token']:
+                                stop_mic()
+                                data = utterance.finish(buf)
+                                if data:
+                                    emit('decoding', token)
+                                    pending = ' '.join(filter(None, [pending, transcript(model, data)]))
+                                emit('text', token, text=pending)
+                                pending = ''
+                            continue
                         token = req['token']
                         stop_mic()
                         stop_player()
@@ -130,25 +165,21 @@ def run():
                         if req['cmd'] == 'listen':
                             utterance = Utterance()
                             buf = b''
-                            mic = subprocess.Popen(['pw-record', '--raw', '--format=s16',
+                            mic = subprocess.Popen(['pw-record', '--raw', '--latency=30ms', '--format=s16',
                                                     '--rate=16000', '--channels=1', '-'],
                                                    stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
                             io_events.register(mic.stdout, selectors.EVENT_READ)
                             emit('listening', token)
                         elif req['cmd'] == 'speak':
-                            rate, sound = synthesize(voice, req['text'])
-                            player = subprocess.Popen(['pw-play', '--raw', '--format=s16',
-                                                       f'--rate={rate}', '--channels=1', '-'],
-                                                      stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
-                            # A dedicated writer keeps pause/stop responsive while the sink drains.
-                            import threading
-                            threading.Thread(target=play, args=(player.stdin, sound), daemon=True).start()
+                            voice_muted.clear()
+                            synthesis = renderer.submit(synthesize, voice, req['text'])
                         else:
                             emit('paused', token)
                 elif mic and key.fileobj is mic.stdout:
                     chunk = os.read(key.fd, FRAME * 8)
                     if not chunk:
                         stop_mic()
+                        pending = ''
                         emit('error', token, text='Microphone unavailable. Check Sound settings and retry.')
                         continue
                     buf += chunk
@@ -170,15 +201,34 @@ def run():
                             pending = ''
                             emit('text', token, text=text)
                             break
+            if synthesis and synthesis.done():
+                rate, sound = synthesis.result()
+                synthesis = None
+                player = subprocess.Popen(['pw-play', '--raw', '--latency=30ms', '--format=s16',
+                                           f'--rate={rate}', '--channels=1', '-'],
+                                          stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+                threading.Thread(target=play, args=(player.stdin, sound, rate, voice_muted), daemon=True).start()
     finally:
         stop_mic()
         stop_player()
+        renderer.shutdown(wait=False, cancel_futures=True)
 
 
-def play(pipe, sound):
+def play(pipe, sound, rate, muted):
+    # Pace mono s16 audio in 20 ms slices. A full pipe of pre-written speech
+    # would continue playing after mute. Silence advances the same timeline.
+    size = 2 * (rate // 50)
+    silence = bytes(size)
+    started = time.monotonic()
     try:
         with pipe:
-            pipe.write(sound)
+            for offset in range(0, len(sound), size):
+                delay = started + offset / (2 * rate) - time.monotonic()
+                if delay > 0:
+                    time.sleep(delay)
+                chunk = sound[offset:offset + size]
+                pipe.write(silence[:len(chunk)] if muted.is_set() else chunk)
+                pipe.flush()
     except BrokenPipeError:
         pass
 

@@ -61,6 +61,8 @@ class Assistant:
         self.history = History()
         self.server = server
         self.muted = muted
+        self.voice_muted = False
+        self.finishing = False
         self.token = 0
         self.closed = self.ready = self.orb_ready = False
         self.speech = self.task = self.archive = None
@@ -120,9 +122,10 @@ class Assistant:
         drag.add(title)
         bar.pack_start(drag, True, True, 0)
         self.mic = button('microphone-sensitivity-high', 'Mute microphone · Alt+Z', self.mute)
+        self.speaker = button('audio-volume-high', 'Mute ALPHA’s voice · Alt+X', self.mute_voice)
         self.abort = button('media-playback-stop', 'Stop current task', self.cancel)
         self.recent = button('document-open-recent', 'Search conversations', self.show_history)
-        for b in [self.mic, self.abort, self.recent, button('window-close', 'End session · Alt+A', self.close)]:
+        for b in [self.mic, self.speaker, self.abort, self.recent, button('window-close', 'End session · Alt+A', self.close)]:
             b.set_valign(Gtk.Align.CENTER)
             bar.add(b)
         self.caption = label('', 'caption')
@@ -151,7 +154,7 @@ class Assistant:
         win.show_all()
         for item in (self.review, self.scroller, self.caption, self.abort):
             item.hide()
-        self.update_mic()
+        self.update_controls()
 
     def drag(self, _widget, event):
         if event.button == 1:
@@ -168,20 +171,25 @@ class Assistant:
             script = 'window.wave?.' + method + '(' + json.dumps(arg) + ')'
             self.orb.evaluate_javascript(script, -1, None, None, None, None, None)
 
-    def update_mic(self):
-        icon(self.mic, 'microphone-sensitivity-muted' if self.muted else 'microphone-sensitivity-high')
-        tip = ('Unmute' if self.muted else 'Mute') + ' microphone · Alt+Z'
-        self.mic.set_tooltip_text(tip)
-        self.mic.get_accessible().set_name(tip)
-        self.mic.set_name('muted' if self.muted else 'mic')
+    def update_controls(self):
+        for control, muted, glyph, label, key in (
+            (self.mic, self.muted, 'microphone-sensitivity', 'microphone', 'Z'),
+            (self.speaker, self.voice_muted, 'audio-volume', 'ALPHA’s voice', 'X'),
+        ):
+            icon(control, glyph + ('-muted' if muted else '-high'))
+            tip = ('Unmute' if muted else 'Mute') + f' {label} · Alt+{key}'
+            control.set_tooltip_text(tip)
+            control.get_accessible().set_name(tip)
+            control.set_name('muted' if muted else 'audio-on')
 
     def show(self, state, phase):
         self.state, self.phase = state, phase
-        self.status.set_text(state)
-        self.animate('setState', phase)
+        silent_reply = phase == 'speaking' and self.voice_muted
+        self.status.set_text('Voice muted' if silent_reply else state)
+        self.animate('setState', 'idle' if silent_reply else phase)
         self.animate('setBands', {})
         self.abort.set_visible(bool(self.task) or phase in ('speaking', 'thinking', 'acting'))
-        self.recent.set_sensitive(not self.task and phase != 'speaking')
+        self.recent.set_sensitive(not self.task and not self.finishing and phase != 'speaking')
 
     def display(self, text):
         self.output.set_text(text)
@@ -214,6 +222,7 @@ class Assistant:
     def listen(self):
         if self.closed or self.task or not self.ready:
             return
+        self.finishing = False
         if self.muted or self.archive:
             self.show('Muted' if self.muted else 'Paused', 'off')
             self.audio('pause')
@@ -223,11 +232,26 @@ class Assistant:
 
     def mute(self):
         self.muted = not self.muted
-        self.update_mic()
-        if not self.task and self.phase != 'speaking':
-            if not self.speech:
-                self.start_speech()
+        self.update_controls()
+        if self.task or self.phase == 'speaking' or self.archive or self.finishing:
+            return
+        if not self.speech:
+            self.start_speech()
+        if self.ready and self.muted:
+            # Keep accepting the last transcript until the recorder acknowledges
+            # the cutoff. Even a quick unmute must not lose the current prompt.
+            self.finishing = True
+            self.show('Mic muted', 'off')
+            write(self.speech, {'cmd': 'finish', 'token': self.token})
+        else:
             self.listen()
+
+    def mute_voice(self):
+        self.voice_muted = not self.voice_muted
+        self.update_controls()
+        if self.phase == 'speaking':
+            write(self.speech, {'cmd': 'voice', 'muted': self.voice_muted})
+            self.show(self.state, self.phase)
 
     def cancel(self):
         stop(self.task)
@@ -263,8 +287,9 @@ class Assistant:
             self.review.hide()
             if worker == 'speech':
                 self.ready = False
+                self.finishing = False
                 self.muted = True
-                self.update_mic()
+                self.update_controls()
                 self.show('Audio offline', 'error')
                 self.display('Check audio setup and speech models. Press Alt+Z to retry.')
             else:
@@ -277,8 +302,16 @@ class Assistant:
                 self.listen()
             elif data.get('token') != self.token:
                 return
-            elif event == 'text' and not self.muted:
-                self.ask(data['text'])
+            elif event == 'text' and (self.finishing or not self.muted):
+                self.finishing = False
+                if data['text']:
+                    self.ask(data['text'])
+                else:
+                    self.listen()
+            elif self.finishing and event in ('level', 'listening', 'decoding'):
+                if event == 'decoding':
+                    self.show('Transcribing', 'thinking')
+                return
             elif event == 'level':
                 self.animate('setBands', dict.fromkeys(['low', 'mid', 'high', 'all'], data['value']))
             elif event == 'decoding':
@@ -290,8 +323,9 @@ class Assistant:
                     self.display(self.output.get_text() + '\nAudio playback failed. Check Sound settings.')
                 self.listen()
             elif event == 'error':
+                self.finishing = False
                 self.muted = True
-                self.update_mic()
+                self.update_controls()
                 self.show('Mic offline', 'error')
                 self.display(data['text'])
             return
@@ -305,9 +339,11 @@ class Assistant:
             self.task = None
             self.review.hide()
             self.display('\n\n'.join(filter(None, [data['text'], data.get('detail')])))
-            if self.ready:
+            if self.ready and not self.voice_muted:
                 self.show('Speaking', 'speaking')
                 self.audio('speak', data['text'])
+            else:
+                self.listen()
 
     def show_history(self):
         if self.archive:
@@ -382,7 +418,12 @@ class Assistant:
                     return False
                 if command == 'mute':
                     self.mute()
-                client.sendall(('Muted' if self.muted else self.state).encode())
+                if command == 'mute-voice':
+                    self.mute_voice()
+                status = 'Muted' if self.muted else self.state
+                if self.voice_muted:
+                    status += ' · Voice muted'
+                client.sendall(status.encode())
             except (OSError, UnicodeError):
                 pass
         return True

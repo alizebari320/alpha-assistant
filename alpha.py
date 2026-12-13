@@ -12,7 +12,7 @@ import sys
 def main():
     parser = argparse.ArgumentParser(description='ALPHA ASSISTANT')
     parser.add_argument('command', nargs='?', default='toggle',
-                        choices=['toggle', 'mute', 'stop', 'start', 'status', 'start-muted'])
+                        choices=['toggle', 'mute', 'mute-voice', 'stop', 'start', 'status', 'start-muted'])
     args = parser.parse_args()
     os.umask(0o077)
     home = Path.home()
@@ -31,7 +31,7 @@ def main():
                 client.sendall(args.command.encode())
                 print(client.recv(128).decode())
             return
-        if args.command in ('mute', 'stop', 'status'):
+        if args.command in ('mute', 'mute-voice', 'stop', 'status'):
             print('Off')
             return
         Path(address).unlink(missing_ok=True)

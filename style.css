@@ -30,7 +30,7 @@
     min-width: 22px;
 }
 #card button:hover, #archive button:hover {background: #304859; color: white;}
-#card #mic {background: #254a4e; color: #97f2dc;}
+#card #audio-on {background: #254a4e; color: #97f2dc;}
 #card #muted {background: #57353f; color: #ffb4a4;}
 #card #caption {padding: 0 14px 12px 22px; color: #abc1d3; font-size: 14px;}
 #card #output {padding: 0 16px 22px 22px; font-size: 16px;}

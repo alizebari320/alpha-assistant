@@ -38,4 +38,4 @@ path.write_text(json.dumps({'$schema': 'https://opencode.ai/config.json', 'model
 PY
 fi
 /usr/bin/python3 shortcuts.py
-echo 'Ready. Alt+A starts and ends a session. Alt+Z mutes and resumes the microphone.'
+echo 'Ready. Alt+A toggles ALPHA. Alt+Z finishes your prompt and toggles the mic. Alt+X toggles spoken replies.'

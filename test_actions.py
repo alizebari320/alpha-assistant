@@ -33,6 +33,17 @@ class Actions(unittest.TestCase):
         self.h.forget(previous)
         self.assertFalse(self.h.search('tomato'))
 
+    def test_fast_commands_and_multi_step_requests(self):
+        with patch('engine.choose', side_effect=AssertionError('Unexpected model request')):
+            with patch('desktop.checked') as command, patch('engine.send'):
+                engine.turn('Alpha, set the volume to 35 percent.', self.h)
+                command.assert_called_once_with(['wpctl', 'set-volume', '@DEFAULT_AUDIO_SINK@', '35%'])
+            self.assertEqual(engine.local('Open my downloads folder.'),
+                             {'action': 'folder', 'value': '~/Downloads'})
+            self.assertEqual(engine.local('Find files with invoice in their name.')['value'], 'invoice')
+            self.assertIsNone(engine.local('Open Files and search for my notes.'))
+            self.assertIsNone(engine.local('Open YouTube and play the next song.'))
+
     def test_path_and_approval(self):
         outside = self.base / 'private'
         outside.write_text('Original')

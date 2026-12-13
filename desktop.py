@@ -1,7 +1,6 @@
 """GNOME actions. All parameters arrive as data. Only an approved terminal action uses a shell."""
 
 import os
-import re
 import shutil
 import subprocess
 import time
@@ -57,7 +56,7 @@ def checked(args, **kwargs):
                           timeout=25, **kwargs).stdout.decode(errors='replace')
 
 
-def launch(name):
+def installed_app(name):
     name = name.strip().casefold()
     if name in {'browser', 'web browser'}:
         app = Gio.AppInfo.get_default_for_uri_scheme('https')
@@ -66,6 +65,11 @@ def launch(name):
         app = next((a for a in Gio.AppInfo.get_all() if a.should_show() and
                     (a.get_display_name().casefold() in names or
                      Path(a.get_executable() or '').name.casefold() in names)), None)
+    return app
+
+
+def launch(name):
+    app = installed_app(name)
     if not app:
         raise ValueError(f'No installed desktop app matches “{name}”. Try the name in Activities.')
     if not app.launch([], None):

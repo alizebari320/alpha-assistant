@@ -85,16 +85,48 @@ def web(query):
     return '\n'.join(' '.join([r.get('title', ''), r['url'], r.get('content', '')[:800]]) for r in results)
 
 
+SITES = {'youtube': 'youtube.com', 'you tube': 'youtube.com', 'github': 'github.com',
+         'git hub': 'github.com', 'google': 'google.com', 'gmail': 'mail.google.com',
+         'wikipedia': 'wikipedia.org', 'instagram': 'instagram.com'}
+
+
 def local(question):
-    text = question.strip().rstrip('.!?').lower()
-    if text.startswith(('open ', 'launch ')) and text.split(' ', 1)[1] in desktop.ALIASES:
-        return {'action': 'app', 'value': text.split(' ', 1)[1]}
-    if text in ('pause music', 'play music', 'next track', 'previous track'):
-        return {'action': 'media', 'value': text.split()[0]}
-    if text in ('what time is it', 'what is the time'):
-        return {'action': 'answer', 'say': datetime.datetime.now().strftime('It’s %-I:%M %p.')}
+    """Match complete, simple utterances. The model handles ambiguity and multi-step work."""
+    question = re.sub(r'^(?:alpha[, ]+)?(?:please +)?', '', question.strip(), flags=re.I)
+    text = question.rstrip('.!?').lower()
     if text.startswith(('type ', 'dictate ')):
         return {'action': 'type', 'value': question.split(' ', 1)[1]}
+    if re.search(r'\b(and|then|after|also|before)\b', text):
+        return None
+    if match := re.fullmatch(r'(?:open|launch|start) (?:the |my )?(.+)', text):
+        target = match[1]
+        if target in SITES:
+            return {'action': 'url', 'value': 'https://' + SITES[target] + '/'}
+        folder = target.removesuffix(' folder')
+        if folder in ('projects', 'documents', 'downloads'):
+            return {'action': 'folder', 'value': '~/' + folder.capitalize()}
+        if target in desktop.ALIASES or desktop.installed_app(target):
+            return {'action': 'app', 'value': target}
+    if match := re.fullmatch(r'(?:set |change )?(?:the |my )?volume (?:to )?(\d{1,3})\s*(?:%|percent)?', text):
+        return {'action': 'volume', 'value': match[1]}
+    if match := re.fullmatch(r'(mute|unmute) (?:the |my )?(?:speakers|sound|volume)', text):
+        return {'action': 'volume', 'value': match[1]}
+    if match := re.fullmatch(r'(play|pause|resume|stop)(?: (?:the )?(?:music|video|song|playback))?', text):
+        return {'action': 'media', 'value': 'play' if match[1] == 'resume' else match[1]}
+    if match := re.fullmatch(r'(next|previous) (?:track|song)', text):
+        return {'action': 'media', 'value': match[1]}
+    if match := re.fullmatch(r'find (?:my )?files? (?:named|called|containing|with) (.+?)(?: in (?:their|the) names?)?', text):
+        return {'action': 'find', 'value': match[1].strip('"“”')}
+    if match := re.fullmatch(r'search (?:my )?(?:previous |past )?(?:history|conversations|chats) for (.+)', text):
+        return {'action': 'history', 'value': match[1]}
+    if match := re.fullmatch(r'search (?:the )?(?:web|internet|online) for (.+)', text):
+        return {'action': 'web', 'value': match[1]}
+    if text.removeprefix('go ') in desktop.KEYS:
+        return {'action': 'key', 'value': text.removeprefix('go ')}
+    if text in ('what is the date', 'what day is it', 'what is today’s date', "what's today's date"):
+        return {'action': 'answer', 'say': datetime.datetime.now().strftime('Today is %A, %B %-d, %Y.')}
+    if text in ('what time is it', 'what is the time'):
+        return {'action': 'answer', 'say': datetime.datetime.now().strftime('It’s %-I:%M %p.')}
 
 
 def turn(question, history):

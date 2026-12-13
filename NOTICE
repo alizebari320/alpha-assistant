@@ -8,3 +8,8 @@ ALPHA ASSISTANT includes OpenLive's waveOrb.ts, a JavaScript build of that
 module and a Python adaptation of the English filters in voiceText.ts.
 Source revision be3e6072979ba3a84eb7e57074521b5d5877f7c6, Apache-2.0.
 The original Orb notice and MIT license appear in THIRD_PARTY_NOTICES.
+
+ALPHA adapts the orb's palette, fallback rendering and audio controls.
+The Alpha 7 Esports mark and its metallic and glowing treatments are separate
+from the Apache-2.0 software license. Optional speech weights come from their
+respective model publishers. See README.md for sources and licenses.

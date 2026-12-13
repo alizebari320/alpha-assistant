@@ -1,91 +1,47 @@
-"""Small GNOME window hosting OpenLive's orb and the two local workers."""
+"""ALPHA's floating controller. GTK owns UI state and worker event dispatch."""
 
 import json
-import os
-from pathlib import Path
 import signal
 import subprocess
 import sys
 import threading
 
 import gi
-gi.require_version('Gdk', '3.0')
-gi.require_version('GdkPixbuf', '2.0')
-gi.require_version('Gtk', '3.0')
 gi.require_version('WebKit2', '4.1')
-from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango, WebKit2
+from widgets import Gdk, Gtk, HERE, ICON, button, column, icon, label, logo, scroll, theme
+from gi.repository import GLib, WebKit2
 
 from history import DATA, History
-
-HERE = Path(__file__).resolve().parent
-ICON = str(HERE / 'assets' / 'alpha7-icon.png')
-
-
-def logo(size):
-    # Keep the edges sharp on HiDPI displays, independently of the WebGL canvas.
-    pixels = GdkPixbuf.Pixbuf.new_from_file_at_scale(ICON, size * 2, size * 2, True)
-    image = Gtk.Image.new_from_surface(Gdk.cairo_surface_create_from_pixbuf(pixels, 2, None))
-    image.get_accessible().set_name('Alpha 7 Esports')
-    return image
-
-
-def label(text, name):
-    widget = Gtk.Label(label=text, xalign=0)
-    widget.set_name(name)
-    widget.set_line_wrap(True)
-    widget.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
-    return widget
-
-
-def icon(button, name):
-    button.set_image(Gtk.Image.new_from_icon_name(name + '-symbolic', Gtk.IconSize.BUTTON))
-
-
-def button(name, hint, call):
-    widget = Gtk.Button()
-    icon(widget, name)
-    widget.get_accessible().set_name(hint)
-    widget.set_tooltip_text(hint)
-    widget.connect('clicked', lambda _: call())
-    return widget
-
-
-def stop(proc):
-    if proc and proc.poll() is None:
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-
-
-def write(proc, payload):
-    try:
-        print(json.dumps(payload) if isinstance(payload, dict) else payload,
-              file=proc.stdin, flush=True)
-    except (BrokenPipeError, ValueError):
-        pass
+import preferences
+import screen
+from tasks import Queue, spawn, stop, write
 
 
 class Assistant:
     def __init__(self, server, muted=False):
-        self.history = History()
         self.server = server
-        self.muted = muted
-        self.voice_muted = False
-        self.finishing = False
+        self.prefs = preferences.load()
+        self.history = History()
+        self.history.switch(self.prefs['project'])
+        self.queue = Queue(self)
+        self.focus = self.speech = self.app = self.reader = None
+        self.muted = muted or self.prefs['startMuted']
+        self.voice_muted = self.prefs['silent']
+        self.finishing = self.capturing = self.dictate = self.closed = False
+        self.ready = self.orb_ready = self.position_pending = False
         self.token = 0
-        self.closed = self.ready = self.orb_ready = False
-        self.speech = self.task = self.archive = None
-        self.state = 'Starting'
-        self.phase = 'loading'
+        self.voice_mode = 'pause'
+        self.partial = self.visible = ''
+        self.state, self.phase = 'Starting', 'loading'
+        self.drag_start = self.custom_position = None
         self.build()
 
     def build(self):
         GLib.set_application_name('ALPHA ASSISTANT')
         Gtk.Window.set_default_icon_from_file(ICON)
-        css = Gtk.CssProvider()
-        css.load_from_path(str(HERE / 'style.css'))
-        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css,
+        self.css = Gtk.CssProvider()
+        theme(self.css, self.prefs)
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), self.css,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         win = self.win = Gtk.Window(title='ALPHA ASSISTANT')
         win.set_name('alpha')
@@ -94,93 +50,167 @@ class Assistant:
         win.set_resizable(False)
         win.set_accept_focus(False)
         win.set_focus_on_map(False)
-        win.set_position(Gtk.WindowPosition.CENTER)
+        win.set_skip_taskbar_hint(True)
+        win.set_skip_pager_hint(True)
         win.set_app_paintable(True)
         visual = win.get_screen().get_rgba_visual()
         if visual:
             win.set_visual(visual)
-        win.connect('delete-event', lambda *_: self.close())
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        card.set_name('card')
+        win.connect('delete-event', self.close)
+        win.connect('size-allocate', self.reposition)
+        win.connect('map-event', self.reposition)
+        card = column('card')
         win.add(card)
-        bar = Gtk.Box(spacing=4)
+        bar = Gtk.Box(spacing=6)
         bar.set_name('bar')
-        card.pack_start(bar, False, False, 0)
-        drag = Gtk.EventBox()
-        drag.set_visible_window(False)
-        drag.set_above_child(True)
-        drag.connect('button-press-event', self.drag)
+        card.add(bar)
+        handle = Gtk.EventBox(visible_window=False, above_child=True)
+        handle.connect('button-press-event', self.press)
+        handle.connect('button-release-event', self.release)
+        handle.connect('motion-notify-event', self.drag)
+        handle.add_events(Gdk.EventMask.BUTTON1_MOTION_MASK)
+        handle.set_tooltip_text('Open ALPHA  ·  Drag to move')
+        bar.pack_start(handle, True, True, 0)
         heading = Gtk.Box(spacing=4)
-        drag.add(heading)
-        bar.pack_start(drag, True, True, 0)
-        badge = Gtk.Overlay()
-        heading.pack_start(badge, False, False, 0)
+        handle.add(heading)
+        self.badge = Gtk.Overlay()
+        heading.add(self.badge)
         self.orb = WebKit2.WebView.new_with_context(WebKit2.WebContext.new_ephemeral())
         self.orb.set_background_color(Gdk.RGBA(0, 0, 0, 0))
-        self.orb.set_size_request(96, 96)
+        self.orb.set_size_request(68, 68)
         self.orb.set_valign(Gtk.Align.CENTER)
         self.orb.set_can_focus(False)
         self.orb.connect('load-changed', self.on_load)
         self.orb.connect('context-menu', lambda *_: True)
+        self.load_orb()
+        self.badge.add(self.orb)
+        self.set_logo()
+        self.title = column(gap=2, valign=Gtk.Align.CENTER)
+        self.title.set_size_request(112, -1)
+        self.title.add(label('ALPHA', 'brand'))
+        self.status = label('Starting', 'status', 16, 1)
+        self.title.add(self.status)
+        heading.pack_start(self.title, True, True, 0)
+        self.mic = button('microphone-sensitivity-high', 'Mute microphone', self.mute)
+        self.speaker = button('audio-volume-high', 'Mute voice', self.mute_voice)
+        self.parts = {'showLogo': self.badge, 'showStatus': self.title}
+        self.keys = []
+        for part, control, key in [('showMic', self.mic, 'Z'), ('showSpeaker', self.speaker, 'X')]:
+            group = column('sound', 2, valign=Gtk.Align.CENTER)
+            keycap = label('Alt+' + key, 'keycap')
+            keycap.set_xalign(.5)
+            self.keys.append(keycap)
+            group.add(control)
+            group.add(keycap)
+            bar.add(group)
+            self.parts[part] = group
+        for part, glyph, hint, callback in [
+            ('showStop', 'media-playback-stop', 'Cancel · Alt+Q', self.cancel),
+            ('showHistory', 'document-open-recent', 'History · Alt+H', self.show_history),
+            ('showTasks', 'view-list', 'Tasks · Alt+T', lambda: self.open('tasks')),
+            ('showSettings', 'emblem-system', 'Settings', lambda: self.open('settings')),
+            ('showClose', 'window-close', 'End session · Alt+A', self.close)]:
+            self.parts[part] = button(glyph, hint, callback)
+            bar.add(self.parts[part])
+        self.options = label('', 'metadata', 43, 2)
+        card.add(self.options)
+        self.prompt = column('prompt', 4)
+        self.prompt.add(label('YOU', 'eyebrow'))
+        self.caption = label('', 'caption', 42, 3)
+        self.prompt.add(self.caption)
+        card.add(self.prompt)
+        self.progress = label('', 'progress', 42, 2)
+        card.add(self.progress)
+        self.reply = column('reply', 5)
+        self.reply_heading = label('ALPHA', 'eyebrow')
+        self.reply.add(self.reply_heading)
+        self.output = label('', 'output', 42)
+        self.output.set_selectable(True)
+        self.scroller = scroll(self.output, 235)
+        self.scroller.set_size_request(350, -1)
+        self.output.connect('size-allocate', self.fit_reply)
+        self.reply.add(self.scroller)
+        card.add(self.reply)
+        self.review = Gtk.Box(spacing=8)
+        self.review.set_name('review')
+        for text, ok in [('Cancel', False), ('Allow once', True)]:
+            control = Gtk.Button(label=text)
+            if ok:
+                control.set_name('allow')
+            control.connect('clicked', lambda _, value=ok: self.decide(value))
+            self.review.pack_start(control, True, True, 0)
+        card.add(self.review)
+        card.show_all()
+        self.update_controls()
+        self.refresh()
+        win.show()
+
+    def load_orb(self):
+        self.orb_ready = False
         code = (HERE / 'waveOrb.js').read_text()
+        still = json.dumps(self.prefs['motion'] == 'Still')
         self.orb.load_html('''<!doctype html><meta charset="utf-8">
             <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
             <style>body {margin:0; overflow:hidden} canvas {display:block; width:100vw; height:100vh}</style>
             <canvas></canvas><script>''' + code + '''
-            window.wave=createWaveOrb(document.querySelector('canvas'),{state:'loading',radius:0.8});
-            </script>''', None)
-        badge.add(self.orb)
-        self.mark = logo(54)
+            window.wave=createWaveOrb(document.querySelector('canvas'),{state:'loading',radius:0.8,still:''' + still + '});</script>', None)
+
+    def set_logo(self):
+        if hasattr(self, 'mark'):
+            self.mark.destroy()
+        self.mark = logo(40, self.prefs['logo'])
         self.mark.set_halign(Gtk.Align.CENTER)
         self.mark.set_valign(Gtk.Align.CENTER)
-        badge.add_overlay(self.mark)
-        title = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        title.set_valign(Gtk.Align.CENTER)
-        title.set_size_request(160, -1)
-        title.add(label('ALPHA ASSISTANT', 'brand'))
-        self.status = label('Starting', 'status')
-        self.status.set_max_width_chars(17)
-        title.add(self.status)
-        heading.pack_start(title, True, True, 0)
-        self.mic = button('microphone-sensitivity-high', 'Mute microphone · Alt+Z', self.mute)
-        self.speaker = button('audio-volume-high', 'Mute ALPHA’s voice · Alt+X', self.mute_voice)
-        self.abort = button('media-playback-stop', 'Stop current task', self.cancel)
-        self.recent = button('document-open-recent', 'Search conversations', self.show_history)
-        for b in [self.mic, self.speaker, self.abort, self.recent, button('window-close', 'End session · Alt+A', self.close)]:
-            b.set_valign(Gtk.Align.CENTER)
-            bar.add(b)
-        self.caption = label('', 'caption')
-        self.caption.set_max_width_chars(44)
-        self.caption.set_lines(2)
-        self.caption.set_ellipsize(Pango.EllipsizeMode.END)
-        card.add(self.caption)
-        self.scroller = Gtk.ScrolledWindow()
-        self.scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.scroller.set_propagate_natural_height(True)
-        self.scroller.set_max_content_height(290)
-        self.output = label('', 'output')
-        self.output.set_max_width_chars(43)
-        self.output.set_selectable(True)
-        self.scroller.add(self.output)
-        card.add(self.scroller)
-        self.review = Gtk.Box(spacing=8)
-        self.review.set_name('review')
-        for text, decision in [('Cancel', False), ('Allow once', True)]:
-            b = Gtk.Button(label=text)
-            if decision:
-                b.set_name('allow')
-            b.connect('clicked', lambda _, ok=decision: self.decide(ok))
-            self.review.pack_start(b, True, True, 0)
-        card.add(self.review)
-        win.show_all()
-        for item in (self.review, self.scroller, self.caption, self.abort):
-            item.hide()
-        self.update_controls()
+        self.badge.add_overlay(self.mark)
+        self.mark.show()
 
-    def drag(self, _widget, event):
+    def reposition(self, *_):
+        if not self.position_pending:
+            self.position_pending = True
+            GLib.idle_add(self.place)
+
+    def place(self):
+        self.position_pending = False
+        if self.closed or not self.win.get_window():
+            return
+        display = self.win.get_display()
+        monitor = display.get_primary_monitor() or display.get_monitor(0)
+        area = monitor.get_workarea()
+        width, height = self.win.get_size()
+        pos = self.prefs['position']
+        x = area.x + (area.width - width) // 2
+        y = area.y + 8
+        if pos == 'Center':
+            y = area.y + (area.height - height) // 2
+        elif pos.startswith('Bottom'):
+            y = area.y + area.height - height - 16
+            if pos.endswith('right'):
+                x = area.x + area.width - width - 16
+        if self.custom_position:
+            x, y = self.custom_position
+        self.win.move(max(area.x, min(x, area.x + area.width - width)),
+                      max(area.y, min(y, area.y + area.height - height)))
+
+    def press(self, _, event):
         if event.button == 1:
-            self.win.begin_move_drag(1, int(event.x_root), int(event.y_root), event.time)
-            return True
+            self.drag_start = (event.x_root, event.y_root, *self.win.get_position())
+
+    def drag(self, _, event):
+        if self.drag_start and event.state & Gdk.ModifierType.BUTTON1_MASK:
+            x, y, left, top = self.drag_start
+            if abs(event.x_root - x) + abs(event.y_root - y) > 5:
+                self.custom_position = (int(left + event.x_root - x), int(top + event.y_root - y))
+                self.place()
+
+    def release(self, _, event):
+        if self.drag_start and event.button == 1:
+            x, y = self.drag_start[:2]
+            self.drag_start = None
+            if abs(event.x_root - x) + abs(event.y_root - y) <= 5:
+                if self.app and self.app.win.get_visible():
+                    self.app.win.hide()
+                else:
+                    self.open('chat')
 
     def on_load(self, _view, event):
         if event == WebKit2.LoadEvent.FINISHED:
@@ -193,264 +223,325 @@ class Assistant:
             self.orb.evaluate_javascript(script, -1, None, None, None, None, None)
 
     def update_controls(self):
-        for control, muted, glyph, label, key in (
+        for control, muted, glyph, name, key in (
             (self.mic, self.muted, 'microphone-sensitivity', 'microphone', 'Z'),
             (self.speaker, self.voice_muted, 'audio-volume', 'ALPHA’s voice', 'X'),
         ):
             icon(control, glyph + ('-muted' if muted else '-high'))
-            tip = ('Unmute' if muted else 'Mute') + f' {label} · Alt+{key}'
+            tip = ('Unmute' if muted else 'Mute') + f' {name} · Alt+{key}'
             control.set_tooltip_text(tip)
             control.get_accessible().set_name(tip)
             control.set_name('muted' if muted else 'audio-on')
+        for key, part in self.parts.items():
+            part.set_visible(self.prefs[key])
+        if not self.prefs['showLogo'] and not self.prefs['showStatus']:
+            self.title.show()
+            self.status.hide()
+        else:
+            self.status.show()
+        for key in self.keys:
+            key.set_visible(self.prefs['showKeys'])
+        self.orb.set_opacity(.42 if self.prefs['motion'] == 'Quiet' else 1)
+        info = []
+        if self.prefs['showVoice']:
+            info.append(self.prefs['voice'])
+        if self.prefs['showModel']:
+            info.append(self.prefs['model'] or preferences.configured_model() or 'OpenCode default')
+        self.options.set_text('   /   '.join(info))
+        self.options.set_visible(bool(info))
 
     def show(self, state, phase):
         self.state, self.phase = state, phase
-        silent_reply = phase == 'speaking' and self.voice_muted
-        self.status.set_text('Voice muted' if silent_reply else state)
-        self.mark.set_opacity(0.58 if phase == 'off' or silent_reply else 1)
-        self.animate('setState', 'idle' if silent_reply else phase)
+        silent = phase == 'speaking' and self.voice_muted
+        self.status.set_text('Voice muted' if silent else state)
+        self.mark.set_opacity(.65 if phase == 'off' or silent else 1)
+        self.animate('setState', 'idle' if silent else phase)
         self.animate('setBands', {})
-        self.abort.set_visible(bool(self.task) or phase in ('speaking', 'thinking', 'acting'))
-        self.recent.set_sensitive(not self.task and not self.finishing and phase != 'speaking')
+
+    def fit_reply(self, widget, _allocation):
+        height = min(235, widget.get_layout().get_pixel_size().height + 5)
+        if self.scroller.get_min_content_height() != height:
+            self.scroller.set_min_content_height(height)
 
     def display(self, text, feedback=None):
         style = self.output.get_style_context()
-        for name in ('result', 'error'):
-            style.remove_class(name)
-        if feedback:
-            style.add_class(feedback)
-        self.output.set_text(text)
-        self.scroller.set_visible(bool(text))
-        self.scroller.get_vadjustment().set_value(0)
+        if self.output.get_text() != text:
+            for name in ('result', 'error'):
+                style.remove_class(name)
+            if feedback:
+                style.add_class(feedback)
+            self.output.set_text(text)
+            self.scroller.get_vadjustment().set_value(0)
+        self.reply.set_visible(bool(text) and (self.prefs['showReply'] or bool(self.queue.reviews) or feedback == 'error'))
 
-    def spawn(self, command, worker):
-        proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                text=True, start_new_session=True, cwd=HERE)
-        setattr(self, worker, proc)
-
-        def read_events():
-            for line in proc.stdout:
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                GLib.idle_add(self.message, worker, proc, event)
-            proc.wait()
-            GLib.idle_add(self.message, worker, proc, {'event': 'exit'})
-
-        threading.Thread(target=read_events, daemon=True).start()
-        return proc
+    def refresh(self):
+        review = self.queue.reviews[0] if self.queue.reviews else None
+        task = review or self.focus
+        question = task.question if task else ''
+        answer = task.result if task else ''
+        feedback = 'error' if task and task.state == 'Failed' else 'result'
+        progress = task.state if task and not task.done and not review else ''
+        if review:
+            answer = review.review['title'] + '\n\n' + review.review['detail']
+            feedback = None
+        elif self.partial:
+            question, answer, progress = self.partial, '', ''
+        if self.app and self.app.win.get_visible() and not review:
+            question = answer = progress = ''
+        self.review.set_visible(bool(review))
+        self.caption.set_text(question)
+        self.prompt.set_visible(bool(question) and (self.prefs['showPrompt'] or bool(review)))
+        self.reply_heading.set_text('REVIEW   /   ' + review.settings['project'] if review else 'ALPHA')
+        self.progress.set_text(progress)
+        self.progress.set_visible(bool(progress) and self.prefs['showProgress'])
+        self.display(answer, feedback)
+        if review:
+            self.show('Review', 'acting')
+        elif self.voice_mode == 'speak':
+            self.show('Speaking', 'speaking')
+        elif self.finishing:
+            self.show('Transcribing', 'thinking')
+        elif self.dictate:
+            self.show('Dictating', 'listening')
+        elif self.capturing:
+            self.show('Listening', 'listening')
+        elif self.queue.active:
+            self.show('Working' if len(self.queue.active) == 1 else f'{len(self.queue.active)} tasks', 'thinking')
+        elif self.muted:
+            self.show('Muted', 'off')
+        elif self.ready:
+            self.show('Listening', 'listening')
+        if self.app:
+            self.app.status()
 
     def audio(self, cmd, text=''):
         self.token += 1
+        self.voice_mode = cmd
         if self.speech:
-            write(self.speech, {'token': self.token, 'cmd': cmd, 'text': text})
+            options = {k: self.prefs[k] for k in ('language', 'voice', 'speed', 'pause', 'live')}
+            write(self.speech, {'token': self.token, 'cmd': cmd, 'text': text, 'options': options,
+                                'monitor': not self.muted and self.prefs['interrupt'] == 'Say Alpha'})
 
     def listen(self):
-        if self.closed or self.task or not self.ready:
+        if self.closed or self.finishing:
             return
-        self.finishing = False
-        if self.muted or self.archive:
-            self.show('Muted' if self.muted else 'Paused', 'off')
-            self.audio('pause')
-        else:
-            self.show('Listening', 'listening')
-            self.audio('listen')
+        if self.ready:
+            self.audio('pause' if self.muted else 'listen')
+        self.refresh()
 
     def mute(self):
         self.muted = not self.muted
         self.update_controls()
-        if self.task or self.phase == 'speaking' or self.archive or self.finishing:
-            return
         if not self.speech:
             self.start_speech()
-        if self.ready and self.muted:
-            # Keep accepting the last transcript until the recorder acknowledges
-            # the cutoff. Even a quick unmute must not lose the current prompt.
-            self.finishing = True
-            self.show('Mic muted', 'off')
-            write(self.speech, {'cmd': 'finish', 'token': self.token})
-        else:
+        if self.voice_mode == 'speak' and self.voice_muted and not self.muted:
             self.listen()
+        elif self.voice_mode == 'speak':
+            write(self.speech, {'cmd':'monitor', 'enabled':not self.muted and self.prefs['interrupt'] == 'Say Alpha'})
+        elif self.ready and self.muted and self.voice_mode == 'listen':
+            self.finishing = True
+            write(self.speech, {'cmd': 'finish', 'token': self.token})
+        elif not self.finishing:
+            self.listen()
+        self.refresh()
 
     def mute_voice(self):
         self.voice_muted = not self.voice_muted
         self.update_controls()
-        if self.phase == 'speaking':
+        if self.voice_mode == 'speak':
             write(self.speech, {'cmd': 'voice', 'muted': self.voice_muted})
-            self.show(self.state, self.phase)
+        self.refresh()
 
     def cancel(self):
-        stop(self.task)
-        self.task = None
-        self.review.hide()
-        self.display('Stopped.')
-        self.listen()
+        if self.queue.reviews:
+            self.queue.cancel(self.queue.reviews[0])
+        elif self.capturing or self.dictate or self.voice_mode == 'speak' or self.finishing:
+            self.partial = ''
+            self.capturing = self.finishing = self.dictate = False
+            self.listen()
+        elif self.queue.active:
+            self.queue.cancel(self.queue.active[-1])
+        else:
+            self.focus = None
+            self.refresh()
 
-    def ask(self, text):
-        if self.task or self.closed:
-            return
-        self.audio('pause')
-        self.caption.set_text(text)
-        self.caption.show()
-        self.display('')
-        proc = self.spawn([sys.executable, str(HERE / 'engine.py')], 'task')
-        self.show('Thinking', 'thinking')
-        write(proc, {'question': text, 'session': self.history.session})
+    def ask(self, text, dictate=False):
+        if text.strip() and not self.closed:
+            if self.voice_mode == 'speak':
+                self.listen()
+            self.focus = self.queue.submit(text.strip(), dictate)
+            self.changed(self.focus)
 
     def decide(self, ok):
-        self.review.hide()
-        if self.task:
-            self.show('Working', 'acting')
-            self.display('')
-            write(self.task, 'allow' if ok else 'deny')
+        if self.queue.reviews:
+            self.queue.decide(self.queue.reviews[0], ok)
 
-    def message(self, worker, proc, data):
-        if self.closed or proc is not getattr(self, worker):
+    def changed(self, task):
+        if task.done and task is self.focus and task.spoken and task.state == 'Completed' and self.ready:
+            if not (self.voice_muted or self.finishing or self.capturing or self.dictate or self.queue.reviews):
+                self.audio('speak', task.spoken)
+        self.refresh()
+        if self.app:
+            self.app.changed(task)
+
+    def audio_event(self, proc, data):
+        if self.closed or proc is not self.speech:
             return
         event = data['event']
-        if event == 'exit':
-            setattr(self, worker, None)
-            self.review.hide()
-            if worker == 'speech':
-                self.ready = False
-                self.finishing = False
-                self.muted = True
-                self.update_controls()
-                self.show('Audio offline', 'error')
-                self.display('Check audio setup and speech models. Press Alt+Z to retry.', 'error')
-            else:
-                self.display('The task stopped unexpectedly. Please try again.', 'error')
-                self.listen()
+        if event == 'ready':
+            self.ready = True
+            self.listen()
+        elif event == 'exit':
+            self.speech = None
+            self.ready = False
+            self.audio_error('Check speech setup. Press Alt+Z to retry.')
+        elif data.get('token') != self.token:
             return
-        if worker == 'speech':
-            if event == 'ready':
-                self.ready = True
-                self.listen()
-            elif data.get('token') != self.token:
-                return
-            elif event == 'text' and (self.finishing or not self.muted):
-                self.finishing = False
-                if data['text']:
-                    self.ask(data['text'])
-                else:
-                    self.listen()
-            elif self.finishing and event in ('level', 'listening', 'decoding'):
-                if event == 'decoding':
-                    self.show('Transcribing', 'thinking')
-                return
-            elif event == 'level':
+        elif event == 'text':
+            accept = self.finishing or not self.muted
+            dictate = self.dictate
+            self.partial = ''
+            self.finishing = self.capturing = self.dictate = False
+            self.listen()
+            if accept:
+                self.ask(data['text'], dictate)
+        elif event == 'level':
+            if self.prefs['motion'] == 'Glow':
                 self.animate('setBands', dict.fromkeys(['low', 'mid', 'high', 'all'], data['value']))
-            elif event == 'decoding':
+        elif event == 'partial':
+            self.partial = data['text']
+            self.refresh()
+        elif event in ('capturing', 'decoding', 'interrupted', 'listening'):
+            self.capturing = event not in ('listening', 'interrupted')
+            if event == 'interrupted':
+                self.voice_mode = 'listen'
+            self.refresh()
+            if event == 'decoding' and not self.queue.reviews:
                 self.show('Transcribing', 'thinking')
-            elif event == 'listening':
-                self.show('Listening', 'listening')
-            elif event == 'spoken':
-                if not data['ok']:
-                    self.display(self.output.get_text() + '\nAudio playback failed. Check Sound settings.', 'error')
-                self.listen()
-            elif event == 'error':
-                self.finishing = False
-                self.muted = True
-                self.update_controls()
-                self.show('Mic offline', 'error')
-                self.display(data['text'], 'error')
-            return
-        if event == 'state':
-            self.show(data['text'], 'thinking' if data['text'] == 'Thinking' else 'acting')
-        elif event == 'approve':
-            self.show('Review', 'acting')
-            self.display(data['title'] + '\n\n' + data['detail'])
-            self.review.show()
-        elif event in ('result', 'error'):
-            self.task = None
-            self.review.hide()
-            self.display('\n\n'.join(filter(None, [data['text'], data.get('detail')])), event)
-            if self.ready and not self.voice_muted:
-                self.show('Speaking', 'speaking')
-                self.audio('speak', data['text'])
-            else:
-                self.listen()
+        elif event == 'spoken':
+            self.listen()
+            if not data['ok']:
+                self.notice(data.get('text', 'Audio playback failed. Check Sound settings.'))
+        elif event == 'error':
+            self.audio_error(data['text'])
+
+    def notice(self, text):
+        if self.app:
+            self.app.notice(text)
+        if not self.queue.reviews:
+            self.display((self.output.get_text() + '\n' + text).strip(), 'error')
+
+    def audio_error(self, text):
+        self.finishing = self.capturing = self.dictate = False
+        self.partial = ''
+        self.muted = True
+        self.voice_mode = 'pause'
+        self.update_controls()
+        self.show('Audio offline', 'error')
+        self.notice(text)
+
+    def marker(self, task, data):
+        if self.prefs['desktop'] and screen.target_for(task.question):
+            try:
+                screen.draw_marker(data['box'], data['mode'], self.prefs['accent'], data['dimensions'])
+            except (ValueError, ImportError) as error:
+                self.notice(str(error))
+
+    def capture(self):
+        if self.closed:
+            return False
+        if self.prefs['desktop'] and self.prefs['screen'] == 'Live window' and not self.reader:
+            self.reader = subprocess.Popen([sys.executable, str(HERE / 'screen.py')], text=True,
+                                            stdout=subprocess.PIPE, start_new_session=True)
+            def read(proc):
+                try:
+                    labels = json.loads(proc.communicate(timeout=4)[0])
+                except (subprocess.TimeoutExpired, ValueError):
+                    stop(proc)
+                    proc.wait()
+                    labels = ''
+                GLib.idle_add(self.context, proc, labels)
+            threading.Thread(target=read, args=(self.reader,), daemon=True).start()
+        return True
+
+    def context(self, proc, labels):
+        if self.reader is proc:
+            self.visible = labels
+            self.reader = None
+
+    def set_pref(self, key, value):
+        value = preferences.validated(key, value)
+        prefs = self.prefs | {key: value}
+        preferences.save(prefs)
+        self.prefs = prefs
+        if key in ('theme', 'accent', 'font', 'motion'):
+            theme(self.css, prefs)
+        if key == 'logo':
+            self.set_logo()
+        if key == 'motion':
+            self.load_orb()
+        if key == 'position':
+            self.custom_position = None
+            self.place()
+        if key == 'project':
+            self.history.switch(value)
+            self.focus = None
+        if key in ('screen', 'desktop'):
+            stop(self.reader)
+            self.reader = None
+            self.visible = ''
+            self.capture()
+        if key == 'parallel':
+            self.queue.pump()
+        if key in ('language', 'pause', 'live') and self.voice_mode == 'listen' and not self.capturing:
+            self.listen()
+        if key == 'interrupt' and self.voice_mode == 'speak':
+            write(self.speech, {'cmd':'monitor', 'enabled':not self.muted and value == 'Say Alpha'})
+        self.update_controls()
+        self.refresh()
 
     def show_history(self):
-        if self.archive:
-            self.archive.present()
-            return
-        view = self.archive = Gtk.Window(title='ALPHA · Conversations', transient_for=self.win)
-        view.set_name('archive')
-        view.set_default_size(520, 480)
-        header = Gtk.HeaderBar(title='Conversations', show_close_button=True)
-        header.pack_start(logo(44))
-        view.set_titlebar(header)
-        self.listen()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=18)
-        view.add(box)
-        search = Gtk.SearchEntry(placeholder_text='Search conversations on this laptop')
-        box.add(search)
-        scroll = Gtk.ScrolledWindow()
-        box.pack_start(scroll, True, True, 0)
-        rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        scroll.add(rows)
+        self.open('history')
 
-        def resume(_btn, session, q, a):
-            self.history.session = session
-            self.caption.set_text(q)
-            self.caption.show()
-            self.display(a)
-            view.destroy()
+    def open(self, page):
+        from workspace import Workspace
+        if not self.app:
+            self.app = Workspace(self)
+        self.app.open(page)
+        self.win.set_keep_above(True)
+        self.refresh()
 
-        def forget(_btn, session):
-            dialog = Gtk.MessageDialog(transient_for=view, modal=True, buttons=Gtk.ButtonsType.OK_CANCEL,
-                                       text='Delete this whole conversation from ALPHA history?')
-            dialog.set_name('confirm')
-            if dialog.run() == Gtk.ResponseType.OK:
-                self.history.forget(session)
-                refresh()
-            dialog.destroy()
-
-        def refresh(*_):
-            for row in rows.get_children():
-                row.destroy()
-            for session, date, q, a in self.history.search(search.get_text()):
-                top = Gtk.Box(spacing=8)
-                top.pack_start(label(date, 'timestamp'), True, True, 0)
-                for name, func, params in [('Resume', resume, (session, q, a)), ('Delete', forget, (session,))]:
-                    b = Gtk.Button(label=name)
-                    b.connect('clicked', func, *params)
-                    top.add(b)
-                rows.add(top)
-                for value, name in [(q, 'question'), (a, 'answer')]:
-                    line = label(value, name)
-                    line.set_selectable(True)
-                    line.set_max_width_chars(50)
-                    rows.add(line)
-            if not rows.get_children():
-                rows.add(label('No conversations found.', 'answer'))
-            rows.show_all()
-
-        def finish(*_):
-            self.archive = None
+    def dispatch(self, command):
+        if command in ('chat', 'history', 'tasks', 'memory', 'settings'):
+            self.open(command)
+        elif command == 'screen':
+            self.ask('Analyze my screen')
+        elif command == 'dictate':
+            self.dictate = not self.dictate
+            self.muted = False
+            self.capturing = self.finishing = False
+            self.partial = ''
+            self.update_controls()
+            if not self.speech:
+                self.start_speech()
             self.listen()
-
-        view.connect('destroy', finish)
-        search.connect('search-changed', refresh)
-        refresh()
-        view.show_all()
-        view.present()
+        elif command == 'mute':
+            self.mute()
+        elif command == 'mute-voice':
+            self.mute_voice()
+        elif command == 'cancel':
+            self.cancel()
 
     def control(self, *_):
         with self.server.accept()[0] as client:
-            client.settimeout(0.3)
+            client.settimeout(.3)
             try:
                 command = client.recv(32).decode()
                 if command in ('stop', 'toggle'):
                     client.sendall(b'Off')
                     self.close()
                     return False
-                if command == 'mute':
-                    self.mute()
-                if command == 'mute-voice':
-                    self.mute_voice()
+                self.dispatch(command)
                 status = 'Muted' if self.muted else self.state
                 if self.voice_muted:
                     status += ' · Voice muted'
@@ -462,22 +553,29 @@ class Assistant:
     def close(self, *_):
         if not self.closed:
             self.closed = True
-            stop(self.task)
+            self.queue.close()
+            stop(self.reader)
             stop(self.speech)
+            if self.app:
+                self.app.win.destroy()
             self.win.destroy()
-            Gtk.main_quit()
+            self.history.db.close()
+            if Gtk.main_level():
+                Gtk.main_quit()
         return False
 
     def start_speech(self):
         try:
-            self.spawn([str(DATA / 'venv/bin/python'), str(HERE / 'speech.py')], 'speech')
+            self.speech = spawn([DATA / 'venv/bin/python', HERE / 'speech.py'], self.audio_event)
         except FileNotFoundError:
-            self.show('Setup needed', 'error')
-            self.display('Run the installer to set up the local speech engine.', 'error')
+            self.audio_error('Run the installer to set up local speech.')
 
-    def run(self):
+    def run(self, command='start'):
         GLib.io_add_watch(self.server.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN, self.control)
         for sig in [signal.SIGTERM, signal.SIGINT]:
             GLib.unix_signal_add(GLib.PRIORITY_HIGH, sig, self.close)
         self.start_speech()
+        self.dispatch(command)
+        self.capture()
+        GLib.timeout_add_seconds(2, self.capture)
         Gtk.main()

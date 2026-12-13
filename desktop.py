@@ -1,14 +1,18 @@
 """GNOME actions. All parameters arrive as data. Only an approved terminal action uses a shell."""
 
 import os
+import re
 import shutil
 import subprocess
+import tempfile
 import time
 import uuid
 from pathlib import Path
 from urllib.parse import urlparse
+from xml.sax.saxutils import escape
 
 from gi.repository import Gio, GLib
+from history import DATA
 
 ROOTS = tuple((Path.home() / name).resolve() for name in ('Projects', 'Documents', 'Downloads'))
 MEDIA = {'play', 'pause', 'play-pause', 'next', 'previous', 'stop'}
@@ -77,7 +81,7 @@ def launch(name):
     return 'Opened ' + app.get_display_name() + '.'
 
 
-def screen_text():
+def screenshot():
     """Request a user-selected screenshot via the desktop portal. OCR stays local."""
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     name = 'org.freedesktop.portal.Desktop'
@@ -109,7 +113,92 @@ def screen_text():
     path = Gio.File.new_for_uri(result['uri']).get_path()
     if not path:
         raise ValueError('The screenshot is unavailable.')
-    return checked(['tesseract', path, 'stdout', '-l', 'eng'])[:10000]
+    return path
+
+
+def ocr(path, language='English', boxes=False):
+    data = DATA / 'tessdata'
+    root = data if (data / 'eng.traineddata').is_file() else Path('/usr/share/tesseract/tessdata')
+    extra = {'Arabic': ['ara'], 'Badini Kurdish': ['ara','kmr'], 'Sorani Kurdish': ['ara'],
+             'Automatic': ['ara','kmr']}.get(language, [])
+    languages = ['eng'] + [name for name in extra if (root / (name + '.traineddata')).is_file()]
+    args = ['tesseract', path, 'stdout', '-l', '+'.join(languages)]
+    if root == data:
+        args.extend(['--tessdata-dir', str(data)])
+    if boxes:
+        args.extend(['-c', 'tessedit_create_tsv=1'])
+    return checked(args)
+
+
+DOCUMENTS = {'.pdf', '.docx', '.xlsx', '.pptx'}
+
+
+def export_document(path, body):
+    """Render plain text through an isolated LibreOffice profile, preserving Unicode."""
+    suffix = path.suffix.lower()
+    if suffix not in DOCUMENTS or not body.strip():
+        raise ValueError('Choose PDF, DOCX, XLSX or PPTX and provide the document text.')
+    if suffix == '.xlsx':
+        kind, tag = 'spreadsheet', 'ods'
+        rows = []
+        for line in body.splitlines():
+            cells = ''.join('<table:table-cell office:value-type="string"><text:p>' + escape(value) +
+                            '</text:p></table:table-cell>' for value in line.split('\t'))
+            rows.append('<table:table-row>' + cells + '</table:table-row>')
+        content = '<table:table table:name="Sheet1">' + ''.join(rows) + '</table:table>'
+    elif suffix == '.pptx':
+        kind, tag = 'presentation', 'odp'
+        slides = []
+        for index, section in enumerate(re.split(r'\n---\n', body), 1):
+            lines = section.strip().splitlines()
+            if not lines:
+                continue
+            slides.append(f'<draw:page draw:name="Slide {index}"><draw:frame svg:x="2cm" svg:y="2cm" '
+                          'svg:width="22cm" svg:height="15cm"><draw:text-box>' +
+                          ''.join('<text:p>' + escape(line) + '</text:p>' for line in lines) +
+                          '</draw:text-box></draw:frame></draw:page>')
+        content = ''.join(slides)
+    else:
+        kind, tag = 'text', 'odt'
+        content = ''.join('<text:p>' + escape(line) + '</text:p>' for line in body.splitlines())
+    xml = f'''<?xml version="1.0" encoding="UTF-8"?>
+    <office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+        xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+        xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+        xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+        xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+        office:mimetype="application/vnd.oasis.opendocument.{kind}" office:version="1.3">
+        <office:body><office:{kind}>{content}</office:{kind}></office:body>
+    </office:document>'''
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        source = root / ('document.f' + tag)
+        source.write_text(xml, encoding='utf-8')
+        checked(['libreoffice', '-env:UserInstallation=' + (root / 'profile').as_uri(), '--headless',
+                 '--convert-to', suffix[1:], '--outdir', temp, str(source)])
+        generated = source.with_suffix(suffix)
+        if not generated.is_file() or not generated.stat().st_size:
+            raise ValueError('LibreOffice could not export this document. Check the Writer, Calc or Impress installation.')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with generated.open('rb') as src, path.open('xb') as dst:
+            shutil.copyfileobj(src, dst)
+    return f'Saved {path.name}.\n{path}'
+
+
+def document_text(path):
+    if path.suffix.lower() == '.pdf':
+        return checked(['pdftotext', '-l', '20', str(path), '-'])[:10000]
+    if path.suffix.lower() in {'.docx','.pptx','.xlsx','.odt','.ods','.odp','.doc','.ppt','.xls'}:
+        with tempfile.TemporaryDirectory() as temp:
+            profile = (Path(temp)/'profile').as_uri()
+            checked(['libreoffice', '-env:UserInstallation='+profile, '--headless', '--convert-to',
+                     'pdf', '--outdir', temp, str(path)])
+            pdf = Path(temp)/(path.stem+'.pdf')
+            if not pdf.exists():
+                raise ValueError('LibreOffice could not open this document.')
+            return document_text(pdf)
+    with path.open(encoding='utf-8') as f:
+        return f.read(10000)
 
 
 def click(label):
@@ -158,7 +247,13 @@ def perform(action, approve):
             raise ValueError('Only ordinary web links can be opened.')
         if url.scheme != 'https' or url.query or url.path not in ('', '/') or url.fragment:
             approve('Open this link?', value)
-        Gio.AppInfo.launch_default_for_uri(value, None)
+        browser = action.get('browser','Default')
+        if browser == 'Default':
+            Gio.AppInfo.launch_default_for_uri(value, None)
+        else:
+            app = installed_app(browser)
+            if not app or not app.launch_uris([value], None):
+                raise ValueError(f'{browser} is unavailable. Choose Default in Integrations.')
         return f'Opened {url.hostname}.'
     if kind == 'media' and value in MEDIA:
         checked(['playerctl', value])
@@ -175,7 +270,7 @@ def perform(action, approve):
     if kind == 'find':
         items = find_files(value)
         return (f'Found {len(items)} matches.\n' + '\n'.join(items)) if items else 'No matching files found.'
-    if kind in {'folder', 'read', 'write'}:
+    if kind in {'folder', 'read', 'write', 'document'}:
         path = local_path(value, approve)
         if kind == 'folder':
             if not path.is_dir():
@@ -185,15 +280,28 @@ def perform(action, approve):
         if kind == 'read':
             if not path.is_file():
                 raise ValueError('Choose a regular text file.')
-            with path.open(encoding='utf-8') as f:
-                return f'{path}\n' + f.read(10000)
+            return f'{path}\n' + document_text(path)
         body = action['text']
+        if kind == 'document' or path.suffix.lower() in DOCUMENTS:
+            if path.exists():
+                raise ValueError('That document already exists. Choose a new filename.')
+            approve('Create this document?', f'{path}\n\n{body}')
+            return export_document(path, body)
         approve('Replace this file?' if path.exists() else 'Create this file?', f'{path}\n\n{body}')
         if path.exists() and not path.is_file():
             raise ValueError('Choose a regular file.')
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body, encoding='utf-8')
         return f'Saved {path.name}.'
+    if kind == 'install':
+        if not re.fullmatch(r'[A-Za-z][\w-]*(?:\.[A-Za-z][\w-]*){2,}', value):
+            raise ValueError('Give a Flatpak app ID such as org.gnome.Calculator.')
+        args = ['flatpak', 'install', '--user', '--noninteractive', 'flathub', value]
+        approve('Install this app for your user?', ' '.join(args))
+        result = subprocess.run(args, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=900)
+        if result.returncode:
+            raise ValueError('Flatpak could not install the app. ' + result.stderr.strip()[-150:])
+        return f'Installed {value}.'
     if kind == 'terminal':
         cwd = local_path(action.get('cwd') or str(ROOTS[0]), approve)
         approve('Run this command with your user permissions?',
@@ -207,7 +315,7 @@ def perform(action, approve):
     if kind in {'screen', 'selection', 'clipboard'}:
         approve(f'Read the {kind} for this request?', 'You can review the text before sharing it with the model.')
         if kind == 'screen':
-            return screen_text()
+            return ocr(screenshot(), action.get('language','English'))[:10000]
         return checked(['wl-paste', '--no-newline', '--type', 'text'] +
                        (['--primary'] if kind == 'selection' else []))[:10000]
     if kind in {'type', 'key', 'click'}:

@@ -1,5 +1,6 @@
 """Install or remove ALPHA's GNOME custom shortcuts."""
 
+import os
 import shlex
 import sys
 from pathlib import Path
@@ -11,11 +12,42 @@ KEY = 'custom-keybindings'
 PREFIX = '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/alpha-assistant-'
 COMMANDS = {'toggle': ('ALPHA ASSISTANT · On / off', '<Alt>a'),
             'mute': ('ALPHA ASSISTANT · Mute / unmute microphone', '<Alt>z'),
-            'mute-voice': ('ALPHA ASSISTANT · Mute / unmute voice', '<Alt>x')}
+            'mute-voice': ('ALPHA ASSISTANT · Mute / unmute voice', '<Alt>x'),
+            'screen': ('ALPHA · Analyze screen', '<Alt>s'),
+            'dictate': ('ALPHA · Dictate', '<Alt>d'),
+            'history': ('ALPHA · History', '<Alt>h'),
+            'cancel': ('ALPHA · Cancel', '<Alt>q'),
+            'chat': ('ALPHA · Text input', '<Alt><Shift>space'),
+            'memory': ('ALPHA · Memory', '<Alt>m'),
+            'tasks': ('ALPHA · Tasks', '<Alt>t')}
 
 
 def shortcut(path):
     return Gio.Settings.new_with_path(BASE + '.custom-keybinding', path)
+
+
+def launcher(script, remove):
+    applications = Path(os.getenv('XDG_DATA_HOME', Path.home()/'.local/share')) / 'applications'
+    path = applications / 'alpha-assistant.desktop'
+    if path.exists() and 'X-Alpha-Launcher=true' not in path.read_text():
+        print(f'Existing launcher kept at {path}')
+        return
+    if remove:
+        path.unlink(missing_ok=True)
+        return
+    applications.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'''[Desktop Entry]
+Type=Application
+Name=ALPHA Assistant
+Comment=Chat, preferences and voice controls
+Exec=/usr/bin/python3 "{script}" chat
+Icon={script.parent}/assets/alpha7-metal.png
+Terminal=false
+Categories=Utility;
+StartupWMClass=alpha-assistant
+X-Alpha-Launcher=true
+''')
+    print(path)
 
 
 def install(remove=False):
@@ -47,6 +79,7 @@ def install(remove=False):
     Gio.Settings.sync()
     if settings.get_strv(KEY) != rest:
         raise SystemExit('Shortcut settings did not persist.')
+    launcher(script, remove)
     print('ALPHA shortcuts removed.' if remove else 'ALPHA shortcuts installed.')
 
 

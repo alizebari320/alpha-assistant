@@ -14,7 +14,7 @@ TRAILING = set('to the a an and but so or of for with my your is are that on at 
 
 
 def junk(text):
-    words = re.sub(r'[^a-z0-9\s]', '', text.lower()).strip()
+    words = re.sub(r'[^\w\s]', '', text.casefold()).strip()
     return (len(words) < 2 or words in HALLUCINATIONS or
             bool(re.fullmatch(r'\[.*?\]|\(.*?\)', text.strip())))
 
@@ -22,3 +22,8 @@ def junk(text):
 def unfinished(text):
     words = re.sub(r'[^a-z0-9\s]', '', text.lower()).split()
     return bool(words and not text.rstrip().endswith('?') and words[-1] in TRAILING)
+
+
+def interrupted(text):
+    match = re.match(r'^[\W_]*(?:(?:hey|hi)\s+)?(?:alpha|alfa|ألفا|الفا|ئەلفا)\b[\W_]*', text, re.I)
+    return text[match.end():] if match else None

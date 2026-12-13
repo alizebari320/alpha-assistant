@@ -4,7 +4,7 @@ cd "$(dirname "$(realpath "$0")")"
 data="${XDG_DATA_HOME:-$HOME/.local/share}/alpha-assistant"
 config="${XDG_CONFIG_HOME:-$HOME/.config}/alpha-assistant"
 export PATH="$PATH:$HOME/.local/bin:$HOME/.opencode/bin"
-for bin in pw-record pw-play opencode uv gsettings node npm; do
+for bin in pw-record pw-play opencode uv gsettings node npm curl; do
     if ! command -v "$bin" >/dev/null; then
         echo "Missing $bin. See README.md for installation instructions." >&2
         exit 1
@@ -38,4 +38,5 @@ path.write_text(json.dumps({'$schema': 'https://opencode.ai/config.json', 'model
 PY
 fi
 /usr/bin/python3 shortcuts.py
-echo 'Ready. Alt+A toggles ALPHA. Alt+Z finishes your prompt and toggles the mic. Alt+X toggles spoken replies.'
+echo 'Ready. Press Alt+A to start or Alt+Shift+Space for chat. Click the A7 logo for settings.'
+echo 'Run ./install-voices.sh for additional English and Arabic voices, or ./install-languages.sh for Kurdish.'

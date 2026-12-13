@@ -12,7 +12,8 @@ import sys
 def main():
     parser = argparse.ArgumentParser(description='ALPHA ASSISTANT')
     parser.add_argument('command', nargs='?', default='toggle',
-                        choices=['toggle', 'mute', 'mute-voice', 'stop', 'start', 'status', 'start-muted'])
+                        choices=['toggle', 'mute', 'mute-voice', 'stop', 'start', 'status', 'start-muted',
+                                 'chat', 'history', 'tasks', 'memory', 'settings', 'screen', 'cancel', 'dictate'])
     args = parser.parse_args()
     os.umask(0o077)
     home = Path.home()
@@ -31,7 +32,7 @@ def main():
                 client.sendall(args.command.encode())
                 print(client.recv(128).decode())
             return
-        if args.command in ('mute', 'mute-voice', 'stop', 'status'):
+        if args.command in ('mute', 'mute-voice', 'stop', 'status', 'cancel'):
             print('Off')
             return
         Path(address).unlink(missing_ok=True)
@@ -39,8 +40,11 @@ def main():
             server.bind(address)
             server.listen(5)
             try:
+                # GNOME's Wayland protocol leaves top-level placement to Mutter.
+                if os.environ.get('DISPLAY'):
+                    os.environ.setdefault('GDK_BACKEND', 'x11,wayland')
                 from window import Assistant
-                Assistant(server, args.command == 'start-muted').run()
+                Assistant(server, args.command == 'start-muted').run(args.command)
             finally:
                 Path(address).unlink(missing_ok=True)
 

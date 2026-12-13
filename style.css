@@ -16,15 +16,17 @@
 #card {
     background-image: linear-gradient(110deg, alpha(@alpha_orange, 0.08), transparent 42%);
     border: 1px solid alpha(@alpha_orange, 0.40);
-    border-radius: 34px;
-    padding: 0 16px 0 4px;
+    border-radius: 36px;
+    padding: 1px 20px 1px 4px;
 }
 #brand {
-    font: italic 900 12px "Adwaita Sans", "Cantarell", sans-serif;
+    font: italic 900 13px "Adwaita Sans", "Cantarell", sans-serif;
     color: @alpha_orange;
     letter-spacing: 1.2px;
 }
-#status { font-size: 20px; font-weight: 600; }
+#status { font-size: 16px; font-weight: 600; }
+#keycap { font: bold 10px "Adwaita Mono", monospace; color: alpha(@alpha_white, 0.78); }
+#sound { margin: 0 3px; }
 #card button, #archive button, #confirm button {
     background: transparent;
     color: alpha(@alpha_white, 0.82);
@@ -39,7 +41,7 @@
     outline-color: @alpha_amber;
     outline-offset: -3px;
 }
-#bar button { padding: 6px; border-radius: 50%; }
+#bar button { padding: 5px; border-radius: 50%; }
 #card #audio-on {
     background: @alpha_panel;
     border-color: alpha(@alpha_orange, 0.32);
@@ -58,14 +60,20 @@
     border-color: alpha(@alpha_orange, 0.5);
 }
 #card button:disabled { color: alpha(@alpha_white, 0.32); }
-#card #caption {
-    margin: 0 8px 0 20px;
-    padding: 12px 0 8px;
+#prompt, #reply {
+    margin: 0 6px 0 21px;
+    padding: 13px 0 16px;
     border-top: 1px solid alpha(@alpha_white, 0.12);
-    color: @alpha_amber;
-    font-size: 14px;
 }
-#card #output { padding: 0 10px 20px 20px; font-size: 16px; }
+#eyebrow, #speaker, #group, #wordmark {
+    font: bold 11px "Adwaita Mono", monospace;
+    letter-spacing: 1.5px;
+    color: @alpha_orange;
+}
+#prompt #eyebrow, #speaker { color: alpha(@alpha_white, 0.62); }
+#caption { color: alpha(@alpha_white, 0.86); font-size: 16px /* body */; }
+#output { padding: 0 12px 4px 0; font-size: 16px /* body */; }
+#progress, #card #metadata { margin: 0 6px 14px 21px; font-size: 13px; color: @alpha_amber; }
 @keyframes answered {
     from { color: @alpha_orange; }
     to { color: @alpha_white; }
@@ -87,7 +95,7 @@
     box-shadow: none;
     text-shadow: none;
 }
-#archive entry {
+#archive entry, #confirm entry, #archive textview, #archive textview text, #confirm textview, #confirm textview text {
     background: @alpha_panel;
     color: @alpha_white;
     caret-color: @alpha_orange;
@@ -105,5 +113,40 @@
 #card scrollbar slider, #archive scrollbar slider { background: alpha(@alpha_orange, 0.65); }
 #card scrollbar slider:hover, #archive scrollbar slider:hover { background: @alpha_amber; }
 #archive #timestamp { font: 12px "Adwaita Mono", monospace; color: alpha(@alpha_white, 0.66); }
-#archive #question { color: @alpha_amber; font-weight: bold; }
-#archive #answer { padding-bottom: 14px; border-bottom: 1px solid alpha(@alpha_white, 0.14); }
+#archive #question { color: alpha(@alpha_white, .83); font-size: 16px /* body */; }
+#archive #answer { color: @alpha_white; font-size: 16px /* body */; }
+#archive #sidebar { background: alpha(@alpha_panel, .78); padding: 10px 14px 14px; border-right: 1px solid alpha(@alpha_white,.08); }
+#signature { margin: 0 6px 6px; }
+#signature-text { font: italic 900 20px "Adwaita Sans", sans-serif; letter-spacing: 1.5px; color: @alpha_orange; }
+#archive #group { margin: 12px 0 4px 6px; color: alpha(@alpha_white,.56); }
+#archive #nav, #archive #current { border-radius: 9px; padding: 5px 12px; }
+#archive #current { color: @alpha_orange; background: alpha(@alpha_orange,.12); font-weight: bold; }
+#archive #body { padding: 18px 25px 15px; }
+#archive #heading { padding: 0 0 14px; border-bottom: 1px solid alpha(@alpha_white,.13); }
+#page-title { font: 800 25px "Adwaita Sans", sans-serif; }
+#archive #rows { padding-right: 12px; }
+#archive #exchange { border-bottom: 1px solid alpha(@alpha_white,.12); padding: 6px 0 18px; }
+#archive #exchange #eyebrow { margin-top: 10px; }
+#archive #composer { padding: 10px; border-radius: 18px; background: @alpha_panel; border: 1px solid alpha(@alpha_orange,.5); }
+#archive #composer textview, #archive #composer textview text { border: none; padding: 2px; font-size: 16px /* body */; }
+#archive #hint, #archive #metadata, #archive #quit { font-size: 13px; color: alpha(@alpha_white,.68); }
+#archive #welcome { margin: 22px 10px; }
+#archive #welcome-title { font: 800 28px "Adwaita Sans", sans-serif; }
+#archive #example { padding: 10px 16px; border: 1px solid alpha(@alpha_white,.14); border-radius: 12px; }
+#archive #example:hover { border-color: @alpha_orange; }
+#archive #project { background: alpha(@alpha_orange,.1); color: @alpha_amber; }
+#archive #action, #archive combobox button, #archive spinbutton, #confirm combobox button {
+    background: @alpha_panel; color: @alpha_white; border: 1px solid alpha(@alpha_white,.14); border-radius: 10px;
+}
+#archive #action:hover, #archive combobox button:hover { color: @alpha_amber; border-color: alpha(@alpha_orange,.6); }
+#archive #allow { background: @alpha_orange; color: @alpha_black; font-weight: bold; border-radius: 12px; }
+#archive #allow:hover { background: @alpha_amber; }
+#archive #setting { padding: 0 0 12px; border-bottom: 1px solid alpha(@alpha_white,.075); }
+#archive #field { font-weight: 600; }
+#archive switch { background: #424242; border: 1px solid alpha(@alpha_white,.18); }
+#archive switch:checked { background: @alpha_orange; }
+#archive switch slider { background: @alpha_white; box-shadow: none; }
+#notice, #live { color: @alpha_amber; font-size: 14px; }
+#archive headerbar button { padding: 3px; }
+#archive spinbutton entry, #archive spinbutton button { padding: 3px 6px; border: none; }
+#archive button:focus, #confirm button:focus { outline: 1px solid @alpha_amber; }

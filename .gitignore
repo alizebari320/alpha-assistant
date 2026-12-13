@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.db*
+*.sqlite*
+*.wav
+*.onnx*
+.env*
+.venv/
+data/
+*.log
+opencode.json*
+.opencode/
+config.json
+.pytest_cache/
+node_modules/

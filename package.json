@@ -1,0 +1,9 @@
+{
+  "name": "alpha-assistant",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {"node": ">=22.13"},
+  "dependencies": {"@opencode/client": "2.5.1"}
+}

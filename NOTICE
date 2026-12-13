@@ -1,0 +1,10 @@
+OpenLive
+Copyright 2026 Yashwanth Reddy Katipally
+
+This product includes software developed by Yashwanth Reddy Katipally
+(https://github.com/katipally/openlive).
+
+ALPHA ASSISTANT includes OpenLive's waveOrb.ts, a JavaScript build of that
+module and a Python adaptation of the English filters in voiceText.ts.
+Source revision be3e6072979ba3a84eb7e57074521b5d5877f7c6, Apache-2.0.
+The original Orb notice and MIT license appear in THIRD_PARTY_NOTICES.

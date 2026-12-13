@@ -1,40 +1,109 @@
+@define-color alpha_black #080808;
+@define-color alpha_panel #171717;
+@define-color alpha_orange #ff8c00;
+@define-color alpha_amber #ffb347;
+@define-color alpha_white #ffffff;
+@define-color alpha_error #ff7954;
+@define-color placeholder_text_color alpha(@alpha_white, 0.65);
+
 #alpha { background: transparent; }
-#card, #archive {
-    background: #131e2b;
-    color: #f3f8fc;
+#card, #archive, #confirm {
+    background: @alpha_black;
+    color: @alpha_white;
     font-family: "Adwaita Sans", "Cantarell", sans-serif;
     font-size: 15px;
 }
 #card {
-    background-image: linear-gradient(115deg, #162d38, #131e2b 58%);
-    border: 1px solid alpha(#98dace, 0.30);
-    border-radius: 32px;
-    padding: 0 15px 0 2px;
+    background-image: linear-gradient(110deg, alpha(@alpha_orange, 0.08), transparent 42%);
+    border: 1px solid alpha(@alpha_orange, 0.40);
+    border-radius: 34px;
+    padding: 0 16px 0 4px;
 }
 #brand {
-    font: bold 10px "Adwaita Mono", monospace;
-    color: #8ee8d5;
-    letter-spacing: 1.5px;
+    font: italic 900 12px "Adwaita Sans", "Cantarell", sans-serif;
+    color: @alpha_orange;
+    letter-spacing: 1.2px;
 }
-#status { font-size: 19px; font-weight: 600; }
-#card button, #archive button {
+#status { font-size: 20px; font-weight: 600; }
+#card button, #archive button, #confirm button {
     background: transparent;
-    color: #d3e0ed;
-    border: none;
+    color: alpha(@alpha_white, 0.82);
+    border: 1px solid transparent;
     box-shadow: none;
     text-shadow: none;
     -gtk-icon-shadow: none;
-    border-radius: 19px;
-    padding: 6px;
-    min-height: 22px;
-    min-width: 22px;
+    border-radius: 18px;
+    padding: 6px 12px;
+    min-height: 24px;
+    min-width: 24px;
+    outline-color: @alpha_amber;
+    outline-offset: -3px;
 }
-#card button:hover, #archive button:hover {background: #304859; color: white;}
-#card #audio-on {background: #254a4e; color: #97f2dc;}
-#card #muted {background: #57353f; color: #ffb4a4;}
-#card #caption {padding: 0 14px 12px 22px; color: #abc1d3; font-size: 14px;}
-#card #output {padding: 0 16px 22px 22px; font-size: 16px;}
-#review {padding: 0 10px 18px 20px;}
-#card #allow {background: #8ee8d5; color: #131e2b; font-weight: bold;}
-#archive #question {color: #8ee8d5; font-weight: bold;}
-#archive #answer {padding-bottom: 14px; border-bottom: 1px solid #304859;}
+#bar button { padding: 6px; border-radius: 50%; }
+#card #audio-on {
+    background: @alpha_panel;
+    border-color: alpha(@alpha_orange, 0.32);
+    color: @alpha_orange;
+    -gtk-icon-shadow: 0 0 6px alpha(@alpha_orange, 0.36);
+}
+#card #muted {
+    background: @alpha_panel;
+    color: alpha(@alpha_white, 0.65);
+    border-color: alpha(@alpha_white, 0.12);
+}
+#card button:hover, #archive button:hover, #confirm button:hover,
+#card #audio-on:hover, #card #muted:hover {
+    background: alpha(@alpha_orange, 0.15);
+    color: @alpha_amber;
+    border-color: alpha(@alpha_orange, 0.5);
+}
+#card button:disabled { color: alpha(@alpha_white, 0.32); }
+#card #caption {
+    margin: 0 8px 0 20px;
+    padding: 12px 0 8px;
+    border-top: 1px solid alpha(@alpha_white, 0.12);
+    color: @alpha_amber;
+    font-size: 14px;
+}
+#card #output { padding: 0 10px 20px 20px; font-size: 16px; }
+@keyframes answered {
+    from { color: @alpha_orange; }
+    to { color: @alpha_white; }
+}
+@keyframes failed {
+    from { color: @alpha_error; }
+    to { color: @alpha_white; }
+}
+#output.result { animation: answered 480ms ease-out; }
+#output.error { animation: failed 850ms ease-out; }
+#review { padding: 0 8px 18px 20px; }
+#review button, #confirm button { background: @alpha_panel; }
+#card #allow { background: @alpha_orange; color: @alpha_black; font-weight: bold; }
+#card #allow:hover { background: @alpha_amber; }
+#archive headerbar, #confirm headerbar {
+    background: @alpha_black;
+    color: @alpha_white;
+    border-bottom: 1px solid alpha(@alpha_orange, 0.32);
+    box-shadow: none;
+    text-shadow: none;
+}
+#archive entry {
+    background: @alpha_panel;
+    color: @alpha_white;
+    caret-color: @alpha_orange;
+    border: 1px solid alpha(@alpha_white, 0.18);
+    border-image: none;
+    border-radius: 12px;
+    padding: 6px 12px;
+    box-shadow: none;
+}
+#archive entry:focus { border-color: @alpha_orange; }
+#archive entry image { color: @alpha_orange; }
+#archive entry image:hover { color: @alpha_amber; }
+#card selection, #archive selection { color: @alpha_black; background: @alpha_amber; }
+#card scrollbar, #archive scrollbar { background: transparent; border-color: transparent; }
+#card scrollbar slider, #archive scrollbar slider { background: alpha(@alpha_orange, 0.65); }
+#card scrollbar slider:hover, #archive scrollbar slider:hover { background: @alpha_amber; }
+#archive #timestamp { font: 12px "Adwaita Mono", monospace; color: alpha(@alpha_white, 0.66); }
+#archive #question { color: @alpha_amber; font-weight: bold; }
+#archive #answer { padding-bottom: 14px; border-bottom: 1px solid alpha(@alpha_white, 0.14); }

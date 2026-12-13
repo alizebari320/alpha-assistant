@@ -10,13 +10,23 @@ import threading
 
 import gi
 gi.require_version('Gdk', '3.0')
+gi.require_version('GdkPixbuf', '2.0')
 gi.require_version('Gtk', '3.0')
 gi.require_version('WebKit2', '4.1')
-from gi.repository import Gdk, GLib, Gtk, Pango, WebKit2
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango, WebKit2
 
 from history import DATA, History
 
 HERE = Path(__file__).resolve().parent
+ICON = str(HERE / 'assets' / 'alpha7-icon.png')
+
+
+def logo(size):
+    # Keep the edges sharp on HiDPI displays, independently of the WebGL canvas.
+    pixels = GdkPixbuf.Pixbuf.new_from_file_at_scale(ICON, size * 2, size * 2, True)
+    image = Gtk.Image.new_from_surface(Gdk.cairo_surface_create_from_pixbuf(pixels, 2, None))
+    image.get_accessible().set_name('Alpha 7 Esports')
+    return image
 
 
 def label(text, name):
@@ -72,6 +82,7 @@ class Assistant:
 
     def build(self):
         GLib.set_application_name('ALPHA ASSISTANT')
+        Gtk.Window.set_default_icon_from_file(ICON)
         css = Gtk.CssProvider()
         css.load_from_path(str(HERE / 'style.css'))
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css,
@@ -92,35 +103,45 @@ class Assistant:
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         card.set_name('card')
         win.add(card)
-        bar = Gtk.Box(spacing=2)
+        bar = Gtk.Box(spacing=4)
         bar.set_name('bar')
         card.pack_start(bar, False, False, 0)
+        drag = Gtk.EventBox()
+        drag.set_visible_window(False)
+        drag.set_above_child(True)
+        drag.connect('button-press-event', self.drag)
+        heading = Gtk.Box(spacing=4)
+        drag.add(heading)
+        bar.pack_start(drag, True, True, 0)
+        badge = Gtk.Overlay()
+        heading.pack_start(badge, False, False, 0)
         self.orb = WebKit2.WebView.new_with_context(WebKit2.WebContext.new_ephemeral())
         self.orb.set_background_color(Gdk.RGBA(0, 0, 0, 0))
-        self.orb.set_size_request(94, 94)
+        self.orb.set_size_request(96, 96)
+        self.orb.set_valign(Gtk.Align.CENTER)
         self.orb.set_can_focus(False)
         self.orb.connect('load-changed', self.on_load)
         self.orb.connect('context-menu', lambda *_: True)
         code = (HERE / 'waveOrb.js').read_text()
         self.orb.load_html('''<!doctype html><meta charset="utf-8">
             <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
-            <style>body {margin:0; overflow:hidden} canvas {width:94px; height:94px}</style>
+            <style>body {margin:0; overflow:hidden} canvas {display:block; width:100vw; height:100vh}</style>
             <canvas></canvas><script>''' + code + '''
-            window.wave=createWaveOrb(document.querySelector('canvas'),{state:'loading',radius:0.76});
+            window.wave=createWaveOrb(document.querySelector('canvas'),{state:'loading',radius:0.8});
             </script>''', None)
-        bar.pack_start(self.orb, False, False, 0)
-        drag = Gtk.EventBox()
-        drag.set_visible_window(False)
-        drag.connect('button-press-event', self.drag)
-        title = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        badge.add(self.orb)
+        self.mark = logo(54)
+        self.mark.set_halign(Gtk.Align.CENTER)
+        self.mark.set_valign(Gtk.Align.CENTER)
+        badge.add_overlay(self.mark)
+        title = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         title.set_valign(Gtk.Align.CENTER)
-        title.set_size_request(155, -1)
+        title.set_size_request(160, -1)
         title.add(label('ALPHA ASSISTANT', 'brand'))
         self.status = label('Starting', 'status')
         self.status.set_max_width_chars(17)
         title.add(self.status)
-        drag.add(title)
-        bar.pack_start(drag, True, True, 0)
+        heading.pack_start(title, True, True, 0)
         self.mic = button('microphone-sensitivity-high', 'Mute microphone · Alt+Z', self.mute)
         self.speaker = button('audio-volume-high', 'Mute ALPHA’s voice · Alt+X', self.mute_voice)
         self.abort = button('media-playback-stop', 'Stop current task', self.cancel)
@@ -186,12 +207,18 @@ class Assistant:
         self.state, self.phase = state, phase
         silent_reply = phase == 'speaking' and self.voice_muted
         self.status.set_text('Voice muted' if silent_reply else state)
+        self.mark.set_opacity(0.58 if phase == 'off' or silent_reply else 1)
         self.animate('setState', 'idle' if silent_reply else phase)
         self.animate('setBands', {})
         self.abort.set_visible(bool(self.task) or phase in ('speaking', 'thinking', 'acting'))
         self.recent.set_sensitive(not self.task and not self.finishing and phase != 'speaking')
 
-    def display(self, text):
+    def display(self, text, feedback=None):
+        style = self.output.get_style_context()
+        for name in ('result', 'error'):
+            style.remove_class(name)
+        if feedback:
+            style.add_class(feedback)
         self.output.set_text(text)
         self.scroller.set_visible(bool(text))
         self.scroller.get_vadjustment().set_value(0)
@@ -291,9 +318,9 @@ class Assistant:
                 self.muted = True
                 self.update_controls()
                 self.show('Audio offline', 'error')
-                self.display('Check audio setup and speech models. Press Alt+Z to retry.')
+                self.display('Check audio setup and speech models. Press Alt+Z to retry.', 'error')
             else:
-                self.display('The task stopped unexpectedly. Please try again.')
+                self.display('The task stopped unexpectedly. Please try again.', 'error')
                 self.listen()
             return
         if worker == 'speech':
@@ -320,14 +347,14 @@ class Assistant:
                 self.show('Listening', 'listening')
             elif event == 'spoken':
                 if not data['ok']:
-                    self.display(self.output.get_text() + '\nAudio playback failed. Check Sound settings.')
+                    self.display(self.output.get_text() + '\nAudio playback failed. Check Sound settings.', 'error')
                 self.listen()
             elif event == 'error':
                 self.finishing = False
                 self.muted = True
                 self.update_controls()
                 self.show('Mic offline', 'error')
-                self.display(data['text'])
+                self.display(data['text'], 'error')
             return
         if event == 'state':
             self.show(data['text'], 'thinking' if data['text'] == 'Thinking' else 'acting')
@@ -338,7 +365,7 @@ class Assistant:
         elif event in ('result', 'error'):
             self.task = None
             self.review.hide()
-            self.display('\n\n'.join(filter(None, [data['text'], data.get('detail')])))
+            self.display('\n\n'.join(filter(None, [data['text'], data.get('detail')])), event)
             if self.ready and not self.voice_muted:
                 self.show('Speaking', 'speaking')
                 self.audio('speak', data['text'])
@@ -352,6 +379,9 @@ class Assistant:
         view = self.archive = Gtk.Window(title='ALPHA · Conversations', transient_for=self.win)
         view.set_name('archive')
         view.set_default_size(520, 480)
+        header = Gtk.HeaderBar(title='Conversations', show_close_button=True)
+        header.pack_start(logo(44))
+        view.set_titlebar(header)
         self.listen()
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=18)
         view.add(box)
@@ -372,6 +402,7 @@ class Assistant:
         def forget(_btn, session):
             dialog = Gtk.MessageDialog(transient_for=view, modal=True, buttons=Gtk.ButtonsType.OK_CANCEL,
                                        text='Delete this whole conversation from ALPHA history?')
+            dialog.set_name('confirm')
             if dialog.run() == Gtk.ResponseType.OK:
                 self.history.forget(session)
                 refresh()
@@ -382,7 +413,7 @@ class Assistant:
                 row.destroy()
             for session, date, q, a in self.history.search(search.get_text()):
                 top = Gtk.Box(spacing=8)
-                top.pack_start(label(date, 'brand'), True, True, 0)
+                top.pack_start(label(date, 'timestamp'), True, True, 0)
                 for name, func, params in [('Resume', resume, (session, q, a)), ('Delete', forget, (session,))]:
                     b = Gtk.Button(label=name)
                     b.connect('clicked', func, *params)
@@ -442,7 +473,7 @@ class Assistant:
             self.spawn([str(DATA / 'venv/bin/python'), str(HERE / 'speech.py')], 'speech')
         except FileNotFoundError:
             self.show('Setup needed', 'error')
-            self.display('Run the installer to set up the local speech engine.')
+            self.display('Run the installer to set up the local speech engine.', 'error')
 
     def run(self):
         GLib.io_add_watch(self.server.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN, self.control)

@@ -1,5 +1,7 @@
 # ALPHA ASSISTANT
 
+<img src="assets/alpha-assistant.png" width="450" alt="ALPHA listening, with an orange wave around the Alpha 7 Esports logo and separate microphone and speaker controls">
+
 Press **Alt+A**, wait for **Listening**, and ask a question or give a command in English. ALPHA shows the transcript and speaks a short reply. Ask follow-up questions without pressing the shortcut again. Press **Alt+A** again to quit.
 
 ALPHA runs on GNOME with PipeWire. It uses [OpenLive’s voice orb](https://github.com/katipally/openlive/tree/be3e6072979ba3a84eb7e57074521b5d5877f7c6), local Whisper and Piper speech models, and your [OpenCode](https://opencode.ai/docs/) connection. It starts on demand. GNOME handles the shortcuts, so ALPHA needs no login service or global keyboard listener.
@@ -11,7 +13,7 @@ ALPHA runs on GNOME with PipeWire. It uses [OpenLive’s voice orb](https://gith
 | Alt+X or speaker button | Silence ALPHA’s voice. Press again to hear it. Tasks and on-screen replies continue |
 | Square button | Stop the current reply or task. Changes already applied stay in effect |
 | History button | Pause listening, search earlier turns, resume a conversation, or delete it |
-| Drag the title | Move the orb and controls |
+| Drag the A7 logo or title | Move the floating panel |
 
 For example, say “What time is it?” and press **Alt+Z** before talking to someone else. ALPHA answers the question and keeps the microphone closed until you press **Alt+Z** again. Muting during silence sends nothing.
 
@@ -98,6 +100,8 @@ python3 test_session.py
 ```
 
 ## Credits and license
+
+The [original Alpha 7 Esports logo](assets/alpha7-esports.png) is the source for the [glowing panel and window icon](assets/alpha7-icon.png). The logo belongs to its respective owner and is separate from the software license.
 
 ALPHA is distributed under [Apache-2.0](LICENSE). The orb source and English transcript filters come from [OpenLive](https://github.com/katipally/openlive) by Yashwanth Reddy Katipally, including the [Orb](https://github.com/LerSent001/orb) shader adaptation. See [NOTICE](NOTICE) and [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES). `waveOrb.js` is the browser-ready version of `waveOrb.ts` with TypeScript annotations and module exports stripped.
 
